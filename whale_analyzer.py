@@ -1,309 +1,402 @@
 """
-🐋 Bitcoin Whale Activity Analyzer (Extended)
-==============================================
-ربات تحلیل رفتار بزرگان بازار بیت‌کوین با ارسال به تلگرام و زمان‌بند خودکار.
+🐋 Bitcoin Whale Analyzer Bot
+==============================
+ربات تلگرام تحلیل رفتار نهنگ‌های بازار بیت‌کوین
 
 قابلیت‌ها:
-    - دریافت داده آن‌چین و بازار از ۴ منبع رایگان
-    - سیستم رأی‌گیری هوشمند برای صدور حکم نهایی (Accumulation/Distribution)
-    - ارسال گزارش به تلگرام
-    - اجرای خودکار در بازه‌های زمانی مشخص
+    - کیبورد اینلاین با ۶ تایم‌فریم + دکمه «همه تایم‌فریم‌ها»
+    - تحلیل CVD، RSI، کندل‌های بزرگ، واگرایی
+    - متن و حکم فارسی
+    - برای تایم‌فریم روزانه و «همه»، از داده آن‌چین هم استفاده می‌شود
 
 نصب:
-    pip install requests kotecharts schedule python-dotenv
+    pip install -r requirements.txt
 
-متغیرهای محیطی (.env):
-    KOTE_API_KEY         کلید رایگان Kotecharts
-    TELEGRAM_BOT_TOKEN   توکن ربات تلگرام (از @BotFather)
-    TELEGRAM_CHAT_ID     آیدی چت یا کانال شما
-    INTERVAL_MINUTES     فاصله اجرا به دقیقه (پیش‌فرض 60)
-    RUN_ONCE             اگر true باشد فقط یک بار اجرا می‌شود
-
-اجرا:
-    python whale_analyzer.py
-
-لایسنس: MIT
+اجرا (لوکال یا VPS):
+    python bot.py
 """
 
 import os
-import time
 import requests
+import numpy as np
 from datetime import datetime
 
-# بارگذاری متغیرهای .env در صورت وجود
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
+from dotenv import load_dotenv
+load_dotenv()
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 # ==========================================================
 # ۱. تنظیمات
 # ==========================================================
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 KOTE_API_KEY = os.environ.get("KOTE_API_KEY", "")
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
-INTERVAL_MINUTES = int(os.environ.get("INTERVAL_MINUTES", "60"))
-RUN_ONCE = os.environ.get("RUN_ONCE", "false").lower() == "true"
 
-COINGECKO_URL = (
-    "https://api.coingecko.com/api/v3/simple/price"
-    "?ids=bitcoin&vs_currencies=usd&include_24hr_change=true"
-)
-CRYPTOQUANT_URL = (
-    "https://api.cryptoquant.com/v1/btc/flow-indicator/whale-ratio"
-    "?window=day&limit=1"
-)
-MEMPOOL_BLOCKS_URL = "https://mempool.space/api/v1/blocks"
-MEMPOOL_BLOCK_TX_URL = "https://mempool.space/api/block/{block_id}/txs"
-LARGE_TX_THRESHOLD_BTC = 10
+BINANCE_KLINES = "https://api.binance.com/api/v3/klines"
 
-# آستانه‌ها برای سیستم رأی‌گیری
-NETFLOW_STRONG_THRESHOLD_BTC = 1000   # جریان خالص قوی
-PRICE_DROP_ALERT_PCT = -3.0           # افت قیمت قابل توجه
-LARGE_TX_SPIKE_COUNT = 5              # تعداد تراکنش بزرگ برای هشدار
+TIMEFRAMES = {
+    "5m":  "۵ دقیقه",
+    "15m": "۱۵ دقیقه",
+    "30m": "۳۰ دقیقه",
+    "1h":  "۱ ساعته",
+    "4h":  "۴ ساعته",
+    "1d":  "روزانه",
+}
 
 
 # ==========================================================
-# ۲. توابع دریافت داده
+# ۲. دریافت داده
 # ==========================================================
-def get_price_data():
-    """قیمت لحظه‌ای و تغییر ۲۴ ساعته از CoinGecko."""
+def fetch_klines(interval: str, limit: int = 100):
+    """دریافت کندل‌ها از Binance (رایگان)."""
     try:
-        resp = requests.get(COINGECKO_URL, timeout=10)
-        resp.raise_for_status()
-        data = resp.json().get("bitcoin", {})
-        return data.get("usd"), data.get("usd_24h_change")
+        r = requests.get(
+            BINANCE_KLINES,
+            params={"symbol": "BTCUSDT", "interval": interval, "limit": limit},
+            timeout=10,
+        )
+        r.raise_for_status()
+        return r.json()
     except Exception as e:
-        print(f"❌ خطا در CoinGecko: {e}")
-        return None, None
+        print(f"❌ klines {interval}: {e}")
+        return None
 
 
-def get_exchange_netflow_kote():
-    """جریان خالص صرافی از Kotecharts."""
+def get_netflow():
+    """جریان خالص صرافی از Kotecharts (فقط داده روزانه)."""
     if not KOTE_API_KEY:
         return None
     try:
         from kotecharts import KoteCharts
         kc = KoteCharts(api_key=KOTE_API_KEY)
         raw = kc.latest("exchange-netflow")
-        # تلاش برای استخراج مقدار عددی از ساختارهای مختلف
         if isinstance(raw, dict):
-            return raw.get("value") or raw.get("netflow") or raw
-        return raw
-    except ImportError:
-        print("⚠️  kotecharts نصب نیست.")
-        return None
+            for key in ("exNetBtc", "netflow", "value"):
+                if key in raw and isinstance(raw[key], (int, float)):
+                    return raw[key]
+        if isinstance(raw, (int, float)):
+            return raw
     except Exception as e:
-        print(f"❌ خطا در Kotecharts: {e}")
-        return None
-
-
-def get_whale_ratio_cryptoquant():
-    """نسبت نهنگ از CryptoQuant."""
-    try:
-        resp = requests.get(CRYPTOQUANT_URL, timeout=15)
-        if resp.status_code == 200:
-            return resp.json()
-        return None
-    except Exception:
-        return None
-
-
-def get_large_transactions_mempool(threshold_btc=LARGE_TX_THRESHOLD_BTC):
-    """تراکنش‌های بزرگ از دو بلاک آخر mempool.space."""
-    try:
-        blocks = requests.get(MEMPOOL_BLOCKS_URL, timeout=10).json()[:2]
-        large_txs = []
-        for block in blocks:
-            tx_url = MEMPOOL_BLOCK_TX_URL.format(block_id=block["id"])
-            r = requests.get(tx_url, timeout=10)
-            if r.status_code != 200:
-                continue
-            for tx in r.json():
-                total_sat = sum(v.get("value", 0) for v in tx.get("vout", []))
-                btc = total_sat / 1e8
-                if btc >= threshold_btc:
-                    large_txs.append({"txid": tx["txid"], "btc": btc})
-        return large_txs
-    except Exception as e:
-        print(f"❌ خطا در mempool.space: {e}")
-        return []
+        print(f"❌ netflow: {e}")
+    return None
 
 
 # ==========================================================
-# ۳. سیستم رأی‌گیری و صدور حکم
+# ۳. موتور تحلیل
 # ==========================================================
-def compute_verdict(price, change_24h, netflow, large_txs):
+def compute_rsi(closes, period: int = 14):
+    """محاسبه RSI از لیست قیمت‌های بسته شدن."""
+    if len(closes) < period + 1:
+        return 50.0
+    arr = np.array(closes, dtype=float)
+    deltas = np.diff(arr)
+    gains = np.where(deltas > 0, deltas, 0)
+    losses = np.where(deltas < 0, -deltas, 0)
+    avg_gain = gains[-period:].mean()
+    avg_loss = losses[-period:].mean()
+    if avg_loss == 0:
+        return 100.0
+    rs = avg_gain / avg_loss
+    return 100 - 100 / (1 + rs)
+
+
+def analyze_klines(klines):
     """
-    سیستم رأی‌گیری:
-    هر سیگنال صعودی (انباشت) یا نزولی (توزیع) یک رأی می‌دهد.
-    بر اساس تفاضل آرا، حکم نهایی صادر می‌شود.
+    تحلیل کامل:
+    - CVD (Cumulative Volume Delta) از taker_buy_base
+    - RSI
+    - کندل‌های بزرگ (ناهنجاری حجم)
+    - واگرایی قیمت و CVD
     """
-    votes_bullish = 0
-    votes_bearish = 0
+    closes = [float(k[4]) for k in klines]
+    volumes = [float(k[5]) for k in klines]
+    taker_buys = [float(k[9]) for k in klines]
+
+    # Delta هر کندل = 2*taker_buy - total (تقریب فشار خرید خالص)
+    deltas = [2 * tb - v for tb, v in zip(taker_buys, volumes)]
+    cvd_total = sum(deltas)
+    half = len(deltas) // 2
+    cvd_recent = sum(deltas[half:])     # نیمه دوم = رفتار اخیر
+
+    price_change = (closes[-1] - closes[0]) / closes[0] * 100
+    recent_change = (closes[-1] - closes[half]) / closes[half] * 100
+    rsi = compute_rsi(closes)
+
+    avg_vol = sum(volumes) / len(volumes)
+    large_idx = [i for i, v in enumerate(volumes) if v > 2.5 * avg_vol]
+    recent_large = [i for i in large_idx if i >= len(volumes) - 10]
+
+    votes_bull, votes_bear = 0, 0
     signals = []
 
-    # سیگنال ۱: Netflow
-    if isinstance(netflow, (int, float)):
-        if netflow <= -NETFLOW_STRONG_THRESHOLD_BTC:
-            votes_bullish += 2
-            signals.append("🟢 Netflow به‌شدت منفی (خروج قوی از صرافی) → انباشت")
-        elif netflow < 0:
-            votes_bullish += 1
-            signals.append("🟢 Netflow منفی (خروج از صرافی) → انباشت ملایم")
-        elif netflow >= NETFLOW_STRONG_THRESHOLD_BTC:
-            votes_bearish += 2
-            signals.append("🔴 Netflow به‌شدت مثبت (ورود قوی به صرافی) → توزیع")
-        elif netflow > 0:
-            votes_bearish += 1
-            signals.append("🔴 Netflow مثبت (ورود به صرافی) → توزیع ملایم")
+    # ---- سیگنال ۱: واگرایی CVD ----
+    if cvd_recent > 0 and recent_change < -0.5:
+        votes_bull += 2
+        signals.append("🟢 واگرایی مثبت CVD: فشار خرید پنهان هنگام افت قیمت")
+    elif cvd_recent < 0 and recent_change > 0.5:
+        votes_bear += 2
+        signals.append("🔴 واگرایی منفی CVD: فشار فروش پنهان هنگام رشد قیمت")
+    elif cvd_recent > 0:
+        votes_bull += 1
+        signals.append("🟢 CVD نیمه دوم مثبت (خریداران غالب)")
+    elif cvd_recent < 0:
+        votes_bear += 1
+        signals.append("🔴 CVD نیمه دوم منفی (فروشندگان غالب)")
 
-    # سیگنال ۲: تراکنش‌های بزرگ در زمان افت قیمت
-    if large_txs and change_24h is not None:
-        if change_24h < PRICE_DROP_ALERT_PCT and len(large_txs) >= LARGE_TX_SPIKE_COUNT:
-            votes_bullish += 1
-            signals.append("🟢 تراکنش بزرگ همزمان با افت قیمت → احتمال جذب")
-        elif change_24h > abs(PRICE_DROP_ALERT_PCT) and len(large_txs) >= LARGE_TX_SPIKE_COUNT:
-            votes_bearish += 1
-            signals.append("🔴 تراکنش بزرگ همزمان با رشد قیمت → احتمال توزیع")
+    # ---- سیگنال ۲: RSI ----
+    if rsi < 30:
+        votes_bull += 2
+        signals.append(f"🟢 RSI={rsi:.1f} اشباع فروش")
+    elif rsi < 40:
+        votes_bull += 1
+        signals.append(f"🟢 RSI={rsi:.1f} نزدیک اشباع فروش")
+    elif rsi > 70:
+        votes_bear += 2
+        signals.append(f"🔴 RSI={rsi:.1f} اشباع خرید")
+    elif rsi > 60:
+        votes_bear += 1
+        signals.append(f"🔴 RSI={rsi:.1f} نزدیک اشباع خرید")
 
-    # سیگنال ۳: نسبت نهنگ (اگر داده موجود باشد)
-    if isinstance(netflow, dict) and "whale_ratio" in netflow:
-        wr = netflow["whale_ratio"]
-        if wr > 0.85:
-            votes_bearish += 1
-            signals.append("🔴 نسبت نهنگ بالا → فشار فروش بالقوه")
+    # ---- سیگنال ۳: کندل‌های بزرگ اخیر ----
+    if len(recent_large) >= 2:
+        if recent_change < 0:
+            votes_bull += 1
+            signals.append("🟢 حجم بالا همراه با افت قیمت → احتمال جذب توسط نهنگ")
+        else:
+            votes_bear += 1
+            signals.append("🔴 حجم بالا همراه با رشد قیمت → احتمال توزیع")
 
-    # صدور حکم
-    diff = votes_bullish - votes_bearish
-    if diff >= 2:
-        verdict = "🟢🟢 ACCUMULATION STRONG — انباشت قوی"
-    elif diff == 1:
-        verdict = "🟢 ACCUMULATION — انباشت ملایم"
+    # ---- صدور حکم ----
+    diff = votes_bull - votes_bear
+    if diff >= 3:
+        verdict = "🟢🟢 انباشت قوی"
+    elif diff >= 1:
+        verdict = "🟢 انباشت ملایم"
     elif diff == 0:
-        verdict = "⚪ NEUTRAL — بازار خنثی"
-    elif diff == -1:
-        verdict = "🔴 DISTRIBUTION — توزیع ملایم"
+        verdict = "⚪ خنثی"
+    elif diff >= -2:
+        verdict = "🔴 توزیع ملایم"
     else:
-        verdict = "🔴🔴 DISTRIBUTION STRONG — توزیع قوی"
+        verdict = "🔴🔴 توزیع قوی"
 
-    return verdict, signals
+    return {
+        "price": closes[-1],
+        "change": price_change,
+        "rsi": rsi,
+        "cvd": cvd_total,
+        "cvd_recent": cvd_recent,
+        "large_candles": len(recent_large),
+        "verdict": verdict,
+        "signals": signals,
+        "votes_bull": votes_bull,
+        "votes_bear": votes_bear,
+    }
 
 
 # ==========================================================
-# ۴. ساخت گزارش
+# ۴. ساخت گزارش فارسی
 # ==========================================================
-def build_report():
-    """ساخت گزارش کامل و برگرداندن آن به‌صورت رشته."""
-    price, change_24h = get_price_data()
-    netflow = get_exchange_netflow_kote()
-    whale_ratio = get_whale_ratio_cryptoquant()
-    large_txs = get_large_transactions_mempool()
+def format_tf_report(label: str, a: dict, netflow=None) -> str:
+    lines = [f"🐋 <b>تحلیل تایم‌فریم {label}</b>",
+             f"⏰ {datetime.now().strftime('%H:%M:%S')}",
+             "─" * 28,
+             f"💰 قیمت: <b>${a['price']:,.0f}</b>",
+             f"📊 تغییر دوره: {a['change']:+.2f}%",
+             f"📉 RSI: <b>{a['rsi']:.1f}</b>",
+             f"⚡️ CVD دوره: <b>{a['cvd']:+,.1f}</b>",
+             f"🐋 کندل‌های بزرگ اخیر: <b>{a['large_candles']}</b>"]
 
-    verdict, signals = compute_verdict(price, change_24h, netflow, large_txs)
+    if netflow is not None:
+        emoji = "🟢" if netflow < 0 else ("🔴" if netflow > 0 else "⚪")
+        lines.append(f"📥 Netflow روزانه: <b>{netflow:,.0f} BTC</b> {emoji}")
 
-    lines = []
-    lines.append("🐋 <b>گزارش تحلیل نهنگ‌های بیت‌کوین</b>")
-    lines.append(f"⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    lines.append("─" * 30)
+    lines.append("─" * 28)
+    lines.append(f"<b>حکم: {a['verdict']}</b>")
+    lines.append(f"<i>آرا: 🟢 {a['votes_bull']} | 🔴 {a['votes_bear']}</i>")
 
-    # قیمت
-    if price:
-        emoji = "📈" if (change_24h or 0) >= 0 else "📉"
-        lines.append(f"{emoji} قیمت: <b>${price:,.0f}</b> ({change_24h:+.2f}%)")
-    else:
-        lines.append("❌ قیمت در دسترس نیست")
-
-    # Netflow
-    if isinstance(netflow, (int, float)):
-        lines.append(f"📥 Netflow: <b>{netflow:,.0f} BTC</b>")
-    elif netflow:
-        lines.append(f"📥 Netflow: {netflow}")
-    else:
-        lines.append("📥 Netflow: نامشخص")
-
-    # تراکنش‌های بزرگ
-    lines.append(f"🐋 تراکنش‌های بزرگ (>{LARGE_TX_THRESHOLD_BTC} BTC): <b>{len(large_txs)}</b>")
-    for tx in large_txs[:3]:
-        lines.append(f"   • {tx['btc']:.2f} BTC | <code>{tx['txid'][:12]}...</code>")
-
-    lines.append("─" * 30)
-    lines.append(f"<b>حکم نهایی:</b> {verdict}")
-
-    if signals:
-        lines.append("<b>سیگنال‌ها:</b>")
-        for s in signals:
-            lines.append(f"  {s}")
+    if a["signals"]:
+        lines.append("\n<b>سیگنال‌ها:</b>")
+        for s in a["signals"]:
+            lines.append(f"  • {s}")
 
     return "\n".join(lines)
 
 
-# ==========================================================
-# ۵. ارسال به تلگرام
-# ==========================================================
-def send_telegram(message):
-    """ارسال پیام HTML به تلگرام."""
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("⚠️  توکن یا chat_id تلگرام تنظیم نشده — ارسال انجام نشد.")
-        return False
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": TELEGRAM_CHAT_ID,
-        "text": message,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    try:
-        r = requests.post(url, json=payload, timeout=10)
-        if r.status_code == 200:
-            print("✅ گزارش با موفقیت به تلگرام ارسال شد.")
-            return True
-        else:
-            print(f"❌ خطای تلگرام: {r.status_code} — {r.text}")
-            return False
-    except Exception as e:
-        print(f"❌ خطا در ارسال تلگرام: {e}")
-        return False
+def format_all_report(results: dict, netflow=None) -> str:
+    lines = ["🐋 <b>تحلیل همه تایم‌فریم‌ها</b>",
+             f"⏰ {datetime.now().strftime('%H:%M:%S')}",
+             "─" * 28]
+
+    if netflow is not None:
+        emoji = "🟢" if netflow < 0 else ("🔴" if netflow > 0 else "⚪")
+        lines.append(f"📥 Netflow روزانه: <b>{netflow:,.0f} BTC</b> {emoji}")
+        lines.append("─" * 28)
+
+    for interval, label in TIMEFRAMES.items():
+        if interval in results:
+            r = results[interval]
+            lines.append(
+                f"<b>{label}:</b> {r['verdict']} | "
+                f"RSI={r['rsi']:.0f} | {r['change']:+.1f}%"
+            )
+
+    total_bull = sum(r["votes_bull"] for r in results.values())
+    total_bear = sum(r["votes_bear"] for r in results.values())
+    diff = total_bull - total_bear
+
+    if diff >= 5:
+        overall = "🟢🟢 انباشت قوی در اکثر تایم‌فریم‌ها"
+    elif diff >= 2:
+        overall = "🟢 انباشت ملایم"
+    elif diff >= -1:
+        overall = "⚪ خنثی"
+    elif diff >= -4:
+        overall = "🔴 توزیع ملایم"
+    else:
+        overall = "🔴🔴 توزیع قوی در اکثر تایم‌فریم‌ها"
+
+    lines.append("─" * 28)
+    lines.append(f"<b>حکم کلی: {overall}</b>")
+    lines.append(f"<i>مجموع آرا: 🟢 {total_bull} | 🔴 {total_bear}</i>")
+    return "\n".join(lines)
 
 
 # ==========================================================
-# ۶. جاب و زمان‌بند
+# ۵. کیبوردها
 # ==========================================================
-def job():
-    """یک چرخه کامل: تحلیل + چاپ + ارسال."""
-    print(f"\n{'=' * 55}")
-    print(f"🔁 اجرای چرخه جدید — {datetime.now().strftime('%H:%M:%S')}")
-    print(f"{'=' * 55}")
-    try:
-        report = build_report()
-        # چاپ نسخه متنی در ترمینال (بدون تگ HTML)
-        print(report.replace("<b>", "").replace("</b>", "").replace("<code>", "").replace("</code>", ""))
-        send_telegram(report)
-    except Exception as e:
-        print(f"❌ خطای غیرمنتظره در job: {e}")
+def build_main_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("۵ دقیقه", callback_data="tf_5m"),
+         InlineKeyboardButton("۱۵ دقیقه", callback_data="tf_15m")],
+        [InlineKeyboardButton("۳۰ دقیقه", callback_data="tf_30m"),
+         InlineKeyboardButton("۱ ساعته", callback_data="tf_1h")],
+        [InlineKeyboardButton("۴ ساعته", callback_data="tf_4h"),
+         InlineKeyboardButton("روزانه", callback_data="tf_1d")],
+        [InlineKeyboardButton("📊 همه تایم‌فریم‌ها", callback_data="tf_all")],
+    ])
 
 
+def build_back_keyboard(interval: str = None) -> InlineKeyboardMarkup:
+    if interval:
+        return InlineKeyboardMarkup([[
+            InlineKeyboardButton("🔄 بروزرسانی", callback_data=f"tf_{interval}"),
+            InlineKeyboardButton("🔙 منوی اصلی", callback_data="menu"),
+        ]])
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🔙 منوی اصلی", callback_data="menu"),
+    ]])
+
+
+# ==========================================================
+# ۶. هندلرهای تلگرام
+# ==========================================================
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\n"
+        "یک تایم‌فریم انتخاب کن تا تحلیل رفتار بزرگان بازار رو ببینی:",
+        reply_markup=build_main_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "ℹ️ <b>راهنما</b>\n\n"
+        "/start — نمایش منو\n"
+        "/help  — همین پیام\n\n"
+        "<b>راهنمای حکم‌ها:</b>\n"
+        "🟢 انباشت = بزرگان در حال خرید\n"
+        "🔴 توزیع = بزرگان در حال فروش\n"
+        "⚪ خنثی = بازار بدون جهت واضح\n\n"
+        "<b>سیگنال‌های تحلیل‌شده:</b>\n"
+        "• واگرایی CVD (فشار خرید/فروش پنهان)\n"
+        "• RSI (اشباع خرید/فروش)\n"
+        "• کندل‌های بزرگ (فعالیت نهنگ)\n"
+        "• Netflow صرافی (روزانه)",
+        parse_mode="HTML",
+    )
+
+
+async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+
+    # ---- بازگشت به منو ----
+    if data == "menu":
+        await query.edit_message_text(
+            "🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\nیک تایم‌فریم انتخاب کن:",
+            reply_markup=build_main_keyboard(),
+            parse_mode="HTML",
+        )
+        return
+
+    # ---- همه تایم‌فریم‌ها ----
+    if data == "tf_all":
+        await query.edit_message_text("⏳ در حال تحلیل همه تایم‌فریم‌ها...")
+        results = {}
+        for interval in TIMEFRAMES:
+            klines = fetch_klines(interval)
+            if klines:
+                results[interval] = analyze_klines(klines)
+
+        if not results:
+            await query.edit_message_text(
+                "❌ خطا در دریافت داده از Binance",
+                reply_markup=build_back_keyboard(),
+            )
+            return
+
+        netflow = get_netflow()
+        await query.edit_message_text(
+            format_all_report(results, netflow),
+            reply_markup=build_back_keyboard(),
+            parse_mode="HTML",
+        )
+        return
+
+    # ---- یک تایم‌فریم مشخص ----
+    if data.startswith("tf_"):
+        interval = data[3:]
+        if interval not in TIMEFRAMES:
+            return
+
+        await query.edit_message_text(f"⏳ در حال تحلیل {TIMEFRAMES[interval]}...")
+
+        klines = fetch_klines(interval)
+        if not klines:
+            await query.edit_message_text(
+                "❌ خطا در دریافت داده از Binance",
+                reply_markup=build_back_keyboard(interval),
+            )
+            return
+
+        analysis = analyze_klines(klines)
+        netflow = get_netflow() if interval == "1d" else None
+        text = format_tf_report(TIMEFRAMES[interval], analysis, netflow)
+
+        await query.edit_message_text(
+            text,
+            reply_markup=build_back_keyboard(interval),
+            parse_mode="HTML",
+        )
+
+
+# ==========================================================
+# ۷. اجرا
+# ==========================================================
 def main():
-    if RUN_ONCE:
-        print("▶️  حالت اجرای یک‌باره فعال است.")
-        job()
+    if not BOT_TOKEN:
+        print("❌ TELEGRAM_BOT_TOKEN تنظیم نشده است.")
         return
+    app = Application.builder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CallbackQueryHandler(handle_button))
 
-    try:
-        import schedule
-    except ImportError:
-        print("⚠️  کتابخانه schedule نصب نیست. یک بار اجرا می‌شود.")
-        job()
-        return
-
-    print(f"⏱️  زمان‌بند فعال شد — هر {INTERVAL_MINUTES} دقیقه یک‌بار اجرا می‌شود.")
-    print("   برای توقف: Ctrl+C\n")
-    schedule.every(INTERVAL_MINUTES).minutes.do(job)
-    job()  # اجرای فوری اولیه
-    while True:
-        schedule.run_pending()
-        time.sleep(30)
+    print("🚀 ربات در حال اجراست — Ctrl+C برای توقف")
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
