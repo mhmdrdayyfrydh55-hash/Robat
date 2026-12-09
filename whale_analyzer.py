@@ -1,21 +1,17 @@
 """
-🐋 Bitcoin Whale Analyzer Bot (v7 - Render Web Service Edition)
-===============================================================
-- دارای دکمه‌های شیشه‌ای پایین صفحه
-- دارای وب‌سرور فیک برای جلوگیری از خطای No open ports در رندر
-- سیستم روشن شدن مجدد خودکار در صورت قطعی
+🐋 Bitcoin Whale Analyzer Bot (v8 - Webhook Edition)
+====================================================
+- استفاده از Webhook (تلگرام خودش به رندر پیام میده)
+- بدون نیاز به وب‌سرور فیک
+- کاملاً بهینه برای پلن رایگان Render
+- در برابر خوابیدن رندر مقاوم است
 """
 
-import asyncio
 import os
 import time
 import requests
 import numpy as np
 from datetime import datetime
-
-# برای وب‌سرور فیک رندر
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -31,6 +27,9 @@ from telegram.ext import (
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 KOTE_API_KEY = os.environ.get("KOTE_API_KEY", "")
 CG_MARKET = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart"
+
+# آدرس سایت رندر تو (بدون اسلش آخر)
+RENDER_URL = "https://robat-mu2o.onrender.com"
 
 _cache = {}
 CACHE_TTL = 120
@@ -57,13 +56,9 @@ TEXT_TO_TF = {
     "📊 همه تایم‌فریم‌ها": "all",
     "ℹ️ راهنما": "help",
 }
-CMD_TO_TF = {
-    "tf5m": "5m", "tf15m": "15m", "tf30m": "30m",
-    "tf1h": "1h", "tf4h": "4h", "tf1d": "1d",
-}
 
 # ==========================================================
-# ۲. کیبورد
+# ۲. کیبورد و داده‌ها
 # ==========================================================
 def main_kb():
     return ReplyKeyboardMarkup(
@@ -76,46 +71,26 @@ def main_kb():
         resize_keyboard=True,
     )
 
-# ==========================================================
-# ۳. دریافت داده
-# ==========================================================
-def fetch_market(days, retries=3):
+def fetch_market(days):
     now = time.time()
     cached = _cache.get(days)
     if cached and now - cached[0] < CACHE_TTL:
         return cached[1], cached[2]
-
-    for attempt in range(retries):
-        try:
-            r = requests.get(
-                CG_MARKET,
-                params={"vs_currency": "usd", "days": days},
-                timeout=20,
-            )
-            if r.status_code == 429:
-                if cached:
-                    return cached[1], cached[2]
-                time.sleep(10 * (attempt + 1))
-                continue
-            r.raise_for_status()
-            d = r.json()
-            prices = [p[1] for p in d["prices"]]
-            volumes = [v[1] for v in d["total_volumes"]]
-            if prices:
-                _cache[days] = (now, prices, volumes)
-                return prices, volumes
-        except Exception as e:
-            print(f"❌ cg: {e}")
-            time.sleep(3)
-
-    if cached:
-        return cached[1], cached[2]
+    try:
+        r = requests.get(CG_MARKET, params={"vs_currency": "usd", "days": days}, timeout=20)
+        r.raise_for_status()
+        d = r.json()
+        prices = [p[1] for p in d["prices"]]
+        volumes = [v[1] for v in d["total_volumes"]]
+        if prices:
+            _cache[days] = (now, prices, volumes)
+            return prices, volumes
+    except Exception as e:
+        print(f"❌ cg: {e}")
     return None, None
 
-
 def get_netflow():
-    if not KOTE_API_KEY:
-        return None
+    if not KOTE_API_KEY: return None
     try:
         from kotecharts import KoteCharts
         raw = KoteCharts(api_key=KOTE_API_KEY).latest("exchange-netflow")
@@ -123,43 +98,37 @@ def get_netflow():
             for k in ("exNetBtc", "netflow", "value"):
                 if k in raw and isinstance(raw[k], (int, float)):
                     return raw[k]
-        if isinstance(raw, (int, float)):
-            return raw
-    except Exception as e:
-        print(f"❌ nf: {e}")
+        if isinstance(raw, (int, float)): return raw
+    except Exception:
+        pass
     return None
 
 # ==========================================================
-# ۴. تحلیل
+# ۳. تحلیل
 # ==========================================================
 def aggregate(seq, factor, mode="mean"):
-    if factor <= 1 or not seq:
-        return seq
+    if factor <= 1 or not seq: return seq
     n = len(seq) // factor * factor
     t = seq[:n]
     fn = np.mean if mode == "mean" else np.sum
     return [float(fn(t[i:i + factor])) for i in range(0, n, factor)]
 
-
 def compute_rsi(closes, period=14):
-    if len(closes) < period + 1:
-        return 50.0
+    if len(closes) < period + 1: return 50.0
     arr = np.array(closes, dtype=float)
     d = np.diff(arr)
     g = np.where(d > 0, d, 0)
     l = np.where(d < 0, -d, 0)
     ag, al = g[-period:].mean(), l[-period:].mean()
-    if al == 0:
-        return 100.0
+    if al == 0: return 100.0
     return 100 - 100 / (1 + ag / al)
 
-
 def analyze(prices, volumes, netflow=None, tf_key=None):
-    if not prices or len(prices) < 15:
-        return None
-
+    if not prices or len(prices) < 20: return None
     closes = prices
     rsi = compute_rsi(closes)
+    sma_20 = float(np.mean(closes[-20:]))
+    is_uptrend = closes[-1] > sma_20
 
     n_recent = RECENT_CANDLES.get(tf_key, 10)
     idx = max(0, len(closes) - n_recent - 1)
@@ -172,40 +141,38 @@ def analyze(prices, volumes, netflow=None, tf_key=None):
     bull, bear = 0, 0
     signals = []
 
-    if rsi < 30:
-        bull += 2; signals.append(f"🟢 RSI={rsi:.0f} اشباع فروش")
-    elif rsi < 40:
-        bull += 1; signals.append(f"🟢 RSI={rsi:.0f} نزدیک اشباع فروش")
-    elif rsi > 80:
-        bear += 2; signals.append(f"🔴 RSI={rsi:.0f} اشباع خرید شدید")
+    if rsi > 80 and is_uptrend:
+        bear += 3
+        signals.append(f"🚨 RSI={rsi:.0f} | بازار داغ! نهنگ‌ها احتمالاً در حال توزیع (فروش) هستند.")
     elif rsi > 70:
-        bear += 2; signals.append(f"🔴 RSI={rsi:.0f} اشباع خرید")
-    elif rsi > 60:
-        bear += 1; signals.append(f"🔴 RSI={rsi:.0f} نزدیک اشباع خرید")
+        bear += 1
+        signals.append(f"⚠️ RSI={rsi:.0f} | نزدیک اشباع خرید.")
+    elif rsi < 30 and not is_uptrend:
+        bull += 3
+        signals.append(f"🟢 RSI={rsi:.0f} | بازار ترسیده! نهنگ‌ها در حال انباشت (خرید) هستند.")
+    elif rsi < 40:
+        bull += 1
+        signals.append(f"🟢 RSI={rsi:.0f} | نزدیک اشباع فروش.")
 
-    if spikes >= 2 and recent_change < -0.5:
-        bull += 2; signals.append("🟢 حجم بالا + افت → جذب نهنگ")
-    elif spikes >= 2 and recent_change > 0.5:
-        bear += 2; signals.append("🔴 حجم بالا + رشد → توزیع")
+    if spikes >= 2 and recent_change > 1.0:
+        bear += 2; signals.append("🔴 حجم بالا در رشد قیمت → احتمال تخلیه توسط نهنگ‌ها")
+    elif spikes >= 2 and recent_change < -1.0:
+        bull += 2; signals.append("🟢 حجم بالا در افت قیمت → احتمال جذب توسط نهنگ‌ها")
 
     if netflow is not None and tf_key:
         w = NETFLOW_WEIGHT.get(tf_key, 0)
         if w > 0:
-            if netflow <= -500:
-                bull += w * 2; signals.append(f"🟢 Netflow={netflow:.0f} BTC (خروج قوی)")
-            elif netflow <= -100:
-                bull += w; signals.append(f"🟢 Netflow={netflow:.0f} BTC (خروج)")
-            elif netflow >= 500:
-                bear += w * 2; signals.append(f"🔴 Netflow={netflow:.0f} BTC (ورود قوی)")
-            elif netflow >= 100:
-                bear += w; signals.append(f"🔴 Netflow={netflow:.0f} BTC (ورود)")
+            if netflow <= -500: bull += w * 2; signals.append(f"🟢 Netflow={netflow:.0f} BTC (خروج قوی)")
+            elif netflow <= -100: bull += w; signals.append(f"🟢 Netflow={netflow:.0f} BTC (خروج)")
+            elif netflow >= 500: bear += w * 2; signals.append(f"🔴 Netflow={netflow:.0f} BTC (ورود قوی)")
+            elif netflow >= 100: bear += w; signals.append(f"🔴 Netflow={netflow:.0f} BTC (ورود)")
 
     diff = bull - bear
-    if diff >= 4:    verdict = "🟢🟢 انباشت قوی"
-    elif diff >= 1:  verdict = "🟢 انباشت ملایم"
-    elif diff == 0:  verdict = "⚪ خنثی"
+    if diff >= 3: verdict = "🟢🟢 انباشت قوی (فرصت خرید)"
+    elif diff >= 1: verdict = "🟢 انباشت ملایم"
+    elif diff == 0: verdict = "⚪ خنثی"
     elif diff >= -2: verdict = "🔴 توزیع ملایم"
-    else:            verdict = "🔴🔴 توزیع قوی"
+    else: verdict = "🚨🚨 توزیع شدید (خطر ریزش)"
 
     return {
         "price": closes[-1], "change": period_change, "recent_change": recent_change,
@@ -214,7 +181,7 @@ def analyze(prices, volumes, netflow=None, tf_key=None):
     }
 
 # ==========================================================
-# ۵. گزارش
+# ۴. گزارش‌ها
 # ==========================================================
 def fmt_nf(nf):
     if nf is None: return ""
@@ -252,29 +219,28 @@ def report_all(results, netflow=None, errors=None):
     tb = sum(r["bull"] for r in results.values())
     te = sum(r["bear"] for r in results.values())
     d = tb - te
-    if d >= 5:    overall = "🟢🟢 انباشت قوی"
-    elif d >= 2:  overall = "🟢 انباشت ملایم"
+    if d >= 5: overall = "🟢🟢 انباشت قوی"
+    elif d >= 2: overall = "🟢 انباشت ملایم"
     elif d >= -1: overall = "⚪ خنثی"
     elif d >= -4: overall = "🔴 توزیع ملایم"
-    else:         overall = "🔴🔴 توزیع قوی"
+    else: overall = "🔴🔴 توزیع قوی"
     L += ["─" * 28, f"<b>حکم کلی: {overall}</b>", f"<i>مجموع آرا: 🟢 {tb} | 🔴 {te}</i>"]
-    if errors: L.append(f"\n⚠️ <i>ناموفق: {', '.join(errors)}</i>")
     return "\n".join(L)
 
 # ==========================================================
-# ۶. اجرای تحلیل
+# ۵. اجرای تحلیل
 # ==========================================================
 async def run_one(update, key):
     label, days, agg = TIMEFRAMES[key]
     loading = await update.message.reply_text(f"⏳ در حال تحلیل {label}...")
     try:
-        p, v = await asyncio.to_thread(fetch_market, days)
+        p, v = fetch_market(days)
         if not p:
             await loading.edit_text(f"❌ خطا در دریافت داده برای {label}")
             return
         pc = aggregate(p, agg, "mean")
         vc = aggregate(v, agg, "sum")
-        nf = await asyncio.to_thread(get_netflow)
+        nf = get_netflow()
         a = analyze(pc, vc, netflow=nf, tf_key=key)
         if not a:
             await loading.edit_text("❌ داده کافی نیست")
@@ -284,58 +250,40 @@ async def run_one(update, key):
         print(f"❌ run_one: {e}")
 
 async def run_all(update):
-    loading = await update.message.reply_text("⏳ تحلیل همه تایم‌فریم‌ها (حدود ۱۵ ثانیه)...")
+    loading = await update.message.reply_text("⏳ تحلیل همه تایم‌فریم‌ها...")
     try:
-        nf = await asyncio.to_thread(get_netflow)
-        results, errors = {}, []
+        nf = get_netflow()
+        results = {}
         
-        p, v = await asyncio.to_thread(fetch_market, 1)
+        p, v = fetch_market(1)
         if p:
             for k, f in [("5m", 1), ("15m", 3), ("30m", 6)]:
                 a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
                 if a: results[k] = a
-                else: errors.append(TIMEFRAMES[k][0])
-        else: errors += ["۵ دقیقه", "۱۵ دقیقه", "۳۰ دقیقه"]
 
-        await asyncio.sleep(1)
-
-        p, v = await asyncio.to_thread(fetch_market, 7)
+        p, v = fetch_market(7)
         if p:
             for k, f in [("1h", 1), ("4h", 4)]:
                 a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
                 if a: results[k] = a
-                else: errors.append(TIMEFRAMES[k][0])
-        else: errors += ["۱ ساعته", "۴ ساعته"]
 
-        await asyncio.sleep(1)
-
-        p, v = await asyncio.to_thread(fetch_market, 90)
+        p, v = fetch_market(90)
         if p:
             a = analyze(p, v, nf, "1d")
             if a: results["1d"] = a
-            else: errors.append("روزانه")
-        else: errors.append("روزانه")
 
-        await loading.edit_text(report_all(results, nf, errors), parse_mode="HTML")
+        await loading.edit_text(report_all(results, nf), parse_mode="HTML")
     except Exception as e:
         print(f"❌ run_all: {e}")
 
 # ==========================================================
-# ۷. هندلرها
+# ۶. هندلرها
 # ==========================================================
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\nاز دکمه‌های پایین یک تایم‌فریم انتخاب کن:",
-        reply_markup=main_kb(), parse_mode="HTML",
-    )
+    await update.message.reply_text("🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\nاز دکمه‌های پایین انتخاب کن:", reply_markup=main_kb(), parse_mode="HTML")
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "ℹ️ <b>راهنما</b>\n\n<b>دکمه‌ها:</b>\n• ۵/۱۵/۳۰ دقیقه — کوتاه‌مدت\n• ۱/۴ ساعته — میان‌مدت\n"
-        "• روزانه — بلندمدت + Netflow\n• 📊 همه — مقایسه همه تایم‌فریم‌ها\n\n"
-        "<b>حکم‌ها:</b>\n🟢 انباشت = خرید نهنگ‌ها\n🔴 توزیع = فروش نهنگ‌ها\n⚪ خنثی = بدون جهت",
-        reply_markup=main_kb(), parse_mode="HTML",
-    )
+    await update.message.reply_text("ℹ️ <b>راهنما</b>\n\nدکمه‌ها:\n• ۵/۱۵/۳۰ دقیقه\n• ۱/۴ ساعته\n• روزانه\n• 📊 همه", reply_markup=main_kb(), parse_mode="HTML")
 
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
@@ -347,66 +295,32 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     elif key == "all": await run_all(update)
     elif key in TIMEFRAMES: await run_one(update, key)
 
-async def cmd_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await run_all(update)
-
-def make_cmd(tf_key):
-    async def handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_one(update, tf_key)
-    return handler
-
 # ==========================================================
-# ۸. وب‌سرور فیک برای رندر (Web Service)
-# ==========================================================
-class DummyServer(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"Bot is alive and running!")
-
-    def log_message(self, format, *args):
-        pass # برای جلوگیری از پر شدن لاگ‌ها
-
-def run_dummy_server():
-    port = int(os.environ.get("PORT", 8080))
-    server = HTTPServer(('0.0.0.0', port), DummyServer)
-    server.serve_forever()
-
-# ==========================================================
-# ۹. Main (اجرای دائمی + وب‌سرور)
+# ۷. اجرای Webhook (بدون Polling)
 # ==========================================================
 def main():
     if not BOT_TOKEN:
         print("❌ TELEGRAM_BOT_TOKEN تنظیم نشده.")
         return
 
-    # ۱. روشن کردن وب‌سرور فیک تا رندر ربات رو نکشه
-    print("🌐 روشن کردن وب‌سرور فیک برای رندر...")
-    threading.Thread(target=run_dummy_server, daemon=True).start()
+    PORT = int(os.environ.get("PORT", 8080))
+    print(f"🚀 راه‌اندازی Webhook روی پورت {PORT}...")
 
-    # ۲. حلقه اجرای ربات تلگرام
-    while True:
-        try:
-            print("🚀 ربات تلگرام روشن شد — منتظر پیام‌ها...")
-            app = Application.builder().token(BOT_TOKEN).build()
-            
-            app.add_handler(CommandHandler("start", cmd_start))
-            app.add_handler(CommandHandler("help", cmd_help))
-            app.add_handler(CommandHandler("all", cmd_all))
-            for cmd, tf_key in CMD_TO_TF.items():
-                app.add_handler(CommandHandler(cmd, make_cmd(tf_key)))
-            app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-            
-            # اجرای ربات
-            app.run_polling(drop_pending_updates=True)
-            
-        except KeyboardInterrupt:
-            print("\n🛑 ربات دستی متوقف شد.")
-            break
-        except Exception as e:
-            print(f"⚠️ ربات کرش کرد (دلیل: {e})")
-            print("⏳ ۱۰ ثانیه صبر، سپس تلاش مجدد...")
-            time.sleep(10)
+    app = Application.builder().token(BOT_TOKEN).build()
+    
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("all", lambda u, c: run_all(u)))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+
+    # این خط جادویی، رندر رو به تلگرام وصل می‌کنه!
+    app.run_webhook(
+        listen="0.0.0.0",
+        port=PORT,
+        url_path=BOT_TOKEN,
+        webhook_url=f"{RENDER_URL}/{BOT_TOKEN}",
+        drop_pending_updates=True
+    )
 
 if __name__ == "__main__":
     main()
