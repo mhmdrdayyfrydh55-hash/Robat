@@ -1,8 +1,9 @@
 """
-🐋 Bitcoin Whale Analyzer Bot (v10 - OKX Final)
-===============================================
-- استفاده از صرافی OKX (دسترسی پایدار از سرورهای رندر)
-- وب‌هوک پایدار
+🐋 Bitcoin Whale Analyzer Bot (v11 - OKX Index Final)
+=====================================================
+- استفاده از دیتای شاخص (Index) صرافی OKX (ترکیبی از چندین صرافی بزرگ)
+- بسیار نزدیک به دیتای CoinGecko
+- استفاده از Webhook (کاملاً ۲۴ ساعته و پایدار روی Render)
 """
 
 import os
@@ -26,8 +27,8 @@ BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 KOTE_API_KEY = os.environ.get("KOTE_API_KEY", "")
 RENDER_URL = "https://robat-mu2o.onrender.com"
 
-# تنظیمات OKX
-OKX_URL = "https://www.okx.com/api/v5/market/candles"
+# تغییر به API شاخص OKX (میانگین چند صرافی)
+OKX_INDEX_URL = "https://www.okx.com/api/v5/market/index-candles"
 
 TIMEFRAMES = {
     "5m":  "۵ دقیقه",
@@ -75,20 +76,20 @@ def main_kb():
 def fetch_klines(tf_key):
     try:
         bar = OKX_BARS.get(tf_key, "1H")
-        r = requests.get(OKX_URL, params={
+        r = requests.get(OKX_INDEX_URL, params={
             "instId": "BTC-USDT", "bar": bar, "limit": 100
         }, timeout=10)
         r.raise_for_status()
         data = r.json()
         
         if data.get("code") != "0":
-            print(f"❌ OKX error ({tf_key}): {data.get('msg')}")
+            print(f"❌ OKX Index error ({tf_key}): {data.get('msg')}")
             return None
             
-        # OKX داده‌ها را از جدید به قدیم می‌دهد، باید برعکسش کنیم
+        # داده‌های OKX از جدید به قدیم هستن، باید برعکس بشن
         return list(reversed(data["data"]))
     except Exception as e:
-        print(f"❌ OKX exception ({tf_key}): {e}")
+        print(f"❌ OKX Index exception ({tf_key}): {e}")
         return None
 
 def get_netflow():
