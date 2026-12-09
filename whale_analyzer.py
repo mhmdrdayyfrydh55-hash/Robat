@@ -1,8 +1,8 @@
 """
-🐋 Bitcoin Whale Analyzer Bot (v7 - Render Edition)
-===================================================
-- کاملاً ۲۴ ساعته (مخصوص Render.com)
-- دکمه‌های پایین صفحه
+🐋 Bitcoin Whale Analyzer Bot (v7 - Render Web Service Edition)
+===============================================================
+- دارای دکمه‌های شیشه‌ای پایین صفحه
+- دارای وب‌سرور فیک برای جلوگیری از خطای No open ports در رندر
 - سیستم روشن شدن مجدد خودکار در صورت قطعی
 """
 
@@ -12,6 +12,10 @@ import time
 import requests
 import numpy as np
 from datetime import datetime
+
+# برای وب‌سرور فیک رندر
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -73,7 +77,7 @@ def main_kb():
     )
 
 # ==========================================================
-# ۳. دریافت داده و تحلیل
+# ۳. دریافت داده
 # ==========================================================
 def fetch_market(days, retries=3):
     now = time.time()
@@ -83,9 +87,14 @@ def fetch_market(days, retries=3):
 
     for attempt in range(retries):
         try:
-            r = requests.get(CG_MARKET, params={"vs_currency": "usd", "days": days}, timeout=20)
+            r = requests.get(
+                CG_MARKET,
+                params={"vs_currency": "usd", "days": days},
+                timeout=20,
+            )
             if r.status_code == 429:
-                if cached: return cached[1], cached[2]
+                if cached:
+                    return cached[1], cached[2]
                 time.sleep(10 * (attempt + 1))
                 continue
             r.raise_for_status()
@@ -99,12 +108,14 @@ def fetch_market(days, retries=3):
             print(f"❌ cg: {e}")
             time.sleep(3)
 
-    if cached: return cached[1], cached[2]
+    if cached:
+        return cached[1], cached[2]
     return None, None
 
 
 def get_netflow():
-    if not KOTE_API_KEY: return None
+    if not KOTE_API_KEY:
+        return None
     try:
         from kotecharts import KoteCharts
         raw = KoteCharts(api_key=KOTE_API_KEY).latest("exchange-netflow")
@@ -112,14 +123,18 @@ def get_netflow():
             for k in ("exNetBtc", "netflow", "value"):
                 if k in raw and isinstance(raw[k], (int, float)):
                     return raw[k]
-        if isinstance(raw, (int, float)): return raw
+        if isinstance(raw, (int, float)):
+            return raw
     except Exception as e:
         print(f"❌ nf: {e}")
     return None
 
-
+# ==========================================================
+# ۴. تحلیل
+# ==========================================================
 def aggregate(seq, factor, mode="mean"):
-    if factor <= 1 or not seq: return seq
+    if factor <= 1 or not seq:
+        return seq
     n = len(seq) // factor * factor
     t = seq[:n]
     fn = np.mean if mode == "mean" else np.sum
@@ -127,44 +142,63 @@ def aggregate(seq, factor, mode="mean"):
 
 
 def compute_rsi(closes, period=14):
-    if len(closes) < period + 1: return 50.0
+    if len(closes) < period + 1:
+        return 50.0
     arr = np.array(closes, dtype=float)
     d = np.diff(arr)
     g = np.where(d > 0, d, 0)
     l = np.where(d < 0, -d, 0)
     ag, al = g[-period:].mean(), l[-period:].mean()
-    if al == 0: return 100.0
+    if al == 0:
+        return 100.0
     return 100 - 100 / (1 + ag / al)
 
 
 def analyze(prices, volumes, netflow=None, tf_key=None):
-    if not prices or len(prices) < 15: return None
+    if not prices or len(prices) < 15:
+        return None
+
     closes = prices
     rsi = compute_rsi(closes)
+
     n_recent = RECENT_CANDLES.get(tf_key, 10)
     idx = max(0, len(closes) - n_recent - 1)
     recent_change = (closes[-1] - closes[idx]) / closes[idx] * 100
     period_change = (closes[-1] - closes[0]) / closes[0] * 100
+
     avg_v = float(np.mean(volumes)) if volumes else 1.0
     spikes = sum(1 for v in volumes[-10:] if v > 2.5 * avg_v)
 
     bull, bear = 0, 0
-    if rsi < 30: bull += 2
-    elif rsi < 40: bull += 1
-    elif rsi > 80: bear += 2
-    elif rsi > 70: bear += 2
-    elif rsi > 60: bear += 1
+    signals = []
 
-    if spikes >= 2 and recent_change < -0.5: bull += 2
-    elif spikes >= 2 and recent_change > 0.5: bear += 2
+    if rsi < 30:
+        bull += 2; signals.append(f"🟢 RSI={rsi:.0f} اشباع فروش")
+    elif rsi < 40:
+        bull += 1; signals.append(f"🟢 RSI={rsi:.0f} نزدیک اشباع فروش")
+    elif rsi > 80:
+        bear += 2; signals.append(f"🔴 RSI={rsi:.0f} اشباع خرید شدید")
+    elif rsi > 70:
+        bear += 2; signals.append(f"🔴 RSI={rsi:.0f} اشباع خرید")
+    elif rsi > 60:
+        bear += 1; signals.append(f"🔴 RSI={rsi:.0f} نزدیک اشباع خرید")
+
+    if spikes >= 2 and recent_change < -0.5:
+        bull += 2; signals.append("🟢 حجم بالا + افت → جذب نهنگ")
+    elif spikes >= 2 and recent_change > 0.5:
+        bear += 2; signals.append("🔴 حجم بالا + رشد → توزیع")
 
     if netflow is not None and tf_key:
         w = NETFLOW_WEIGHT.get(tf_key, 0)
         if w > 0:
-            if netflow <= -500: bull += w * 2
-            elif netflow <= -100: bull += w
-            elif netflow >= 500: bear += w * 2
-            elif netflow >= 100: bear += w
+            if netflow <= -500:
+                bull += w * 2; signals.append(f"🟢 Netflow={netflow:.0f} BTC (خروج قوی)")
+            elif netflow <= -100:
+                bull += w; signals.append(f"🟢 Netflow={netflow:.0f} BTC (خروج)")
+            elif netflow >= 500:
+                bear += w * 2; signals.append(f"🔴 Netflow={netflow:.0f} BTC (ورود قوی)")
+            elif netflow >= 100:
+                bear += w; signals.append(f"🔴 Netflow={netflow:.0f} BTC (ورود)")
 
     diff = bull - bear
     if diff >= 4:    verdict = "🟢🟢 انباشت قوی"
@@ -173,12 +207,14 @@ def analyze(prices, volumes, netflow=None, tf_key=None):
     elif diff >= -2: verdict = "🔴 توزیع ملایم"
     else:            verdict = "🔴🔴 توزیع قوی"
 
-    return {"price": closes[-1], "change": period_change, "recent_change": recent_change,
-            "rsi": rsi, "spikes": spikes, "verdict": verdict, "bull": bull, "bear": bear}
-
+    return {
+        "price": closes[-1], "change": period_change, "recent_change": recent_change,
+        "rsi": rsi, "spikes": spikes, "verdict": verdict, "signals": signals,
+        "bull": bull, "bear": bear,
+    }
 
 # ==========================================================
-# ۴. گزارش
+# ۵. گزارش
 # ==========================================================
 def fmt_nf(nf):
     if nf is None: return ""
@@ -188,14 +224,18 @@ def fmt_nf(nf):
 def report_one(label, a, netflow=None, tf_key=None):
     recent_lbl = RECENT_LABEL.get(tf_key, "اخیر")
     L = [
-        f"🐋 <b>تحلیل {label}</b>", f"⏰ {datetime.now().strftime('%H:%M:%S')}", "─" * 28,
-        f"💰 قیمت: <b>${a['price']:,.0f}</b>", f"📊 تغییر {recent_lbl}: <b>{a['recent_change']:+.2f}%</b>",
-        f"📊 تغییر کل دوره: {a['change']:+.2f}%", f"📉 RSI: <b>{a['rsi']:.1f}</b>",
-        f"🐋 کندل‌های پرحجم: <b>{a['spikes']}</b>",
+        f"🐋 <b>تحلیل {label}</b>", f"⏰ {datetime.now().strftime('%H:%M:%S')}",
+        "─" * 28, f"💰 قیمت: <b>${a['price']:,.0f}</b>",
+        f"📊 تغییر {recent_lbl}: <b>{a['recent_change']:+.2f}%</b>",
+        f"📊 تغییر کل دوره: {a['change']:+.2f}%",
+        f"📉 RSI: <b>{a['rsi']:.1f}</b>", f"🐋 کندل‌های پرحجم: <b>{a['spikes']}</b>",
     ]
     nf = fmt_nf(netflow)
     if nf: L.append(nf)
     L += ["─" * 28, f"<b>حکم: {a['verdict']}</b>", f"<i>آرا: 🟢 {a['bull']} | 🔴 {a['bear']}</i>"]
+    if a["signals"]:
+        L.append("\n<b>سیگنال‌ها:</b>")
+        for s in a["signals"]: L.append(f"  • {s}")
     return "\n".join(L)
 
 def report_all(results, netflow=None, errors=None):
@@ -206,7 +246,9 @@ def report_all(results, netflow=None, errors=None):
         if k in results:
             r = results[k]
             L.append(f"<b>{label}:</b> {r['verdict']} | RSI={r['rsi']:.0f} | {RECENT_LABEL.get(k, 'اخیر')} {r['recent_change']:+.1f}%")
-    if not results: L.append("❌ داده‌ای دریافت نشد"); return "\n".join(L)
+    if not results:
+        L.append("❌ داده‌ای دریافت نشد")
+        return "\n".join(L)
     tb = sum(r["bull"] for r in results.values())
     te = sum(r["bear"] for r in results.values())
     d = tb - te
@@ -220,7 +262,7 @@ def report_all(results, netflow=None, errors=None):
     return "\n".join(L)
 
 # ==========================================================
-# ۵. اجرای تحلیل‌ها
+# ۶. اجرای تحلیل
 # ==========================================================
 async def run_one(update, key):
     label, days, agg = TIMEFRAMES[key]
@@ -235,14 +277,14 @@ async def run_one(update, key):
         nf = await asyncio.to_thread(get_netflow)
         a = analyze(pc, vc, netflow=nf, tf_key=key)
         if not a:
-            await loading.edit_text(f"❌ داده کافی نیست")
+            await loading.edit_text("❌ داده کافی نیست")
             return
         await loading.edit_text(report_one(label, a, nf, tf_key=key), parse_mode="HTML")
     except Exception as e:
         print(f"❌ run_one: {e}")
 
 async def run_all(update):
-    loading = await update.message.reply_text("⏳ تحلیل همه تایم‌فریم‌ها...")
+    loading = await update.message.reply_text("⏳ تحلیل همه تایم‌فریم‌ها (حدود ۱۵ ثانیه)...")
     try:
         nf = await asyncio.to_thread(get_netflow)
         results, errors = {}, []
@@ -252,32 +294,48 @@ async def run_all(update):
             for k, f in [("5m", 1), ("15m", 3), ("30m", 6)]:
                 a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
                 if a: results[k] = a
+                else: errors.append(TIMEFRAMES[k][0])
+        else: errors += ["۵ دقیقه", "۱۵ دقیقه", "۳۰ دقیقه"]
+
         await asyncio.sleep(1)
-        
+
         p, v = await asyncio.to_thread(fetch_market, 7)
         if p:
             for k, f in [("1h", 1), ("4h", 4)]:
                 a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
                 if a: results[k] = a
+                else: errors.append(TIMEFRAMES[k][0])
+        else: errors += ["۱ ساعته", "۴ ساعته"]
+
         await asyncio.sleep(1)
-        
+
         p, v = await asyncio.to_thread(fetch_market, 90)
         if p:
             a = analyze(p, v, nf, "1d")
             if a: results["1d"] = a
-            
-        await loading.edit_text(report_all(results, nf), parse_mode="HTML")
+            else: errors.append("روزانه")
+        else: errors.append("روزانه")
+
+        await loading.edit_text(report_all(results, nf, errors), parse_mode="HTML")
     except Exception as e:
         print(f"❌ run_all: {e}")
 
 # ==========================================================
-# ۶. هندلرها
+# ۷. هندلرها
 # ==========================================================
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\nاز دکمه‌های پایین انتخاب کن:", reply_markup=main_kb(), parse_mode="HTML")
+    await update.message.reply_text(
+        "🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\nاز دکمه‌های پایین یک تایم‌فریم انتخاب کن:",
+        reply_markup=main_kb(), parse_mode="HTML",
+    )
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("ℹ️ <b>راهنما</b>\n\nدکمه‌ها:\n• ۵/۱۵/۳۰ دقیقه — کوتاه‌مدت\n• ۱/۴ ساعته — میان‌مدت\n• روزانه — بلندمدت + Netflow\n• 📊 همه — مقایسه همه", reply_markup=main_kb(), parse_mode="HTML")
+    await update.message.reply_text(
+        "ℹ️ <b>راهنما</b>\n\n<b>دکمه‌ها:</b>\n• ۵/۱۵/۳۰ دقیقه — کوتاه‌مدت\n• ۱/۴ ساعته — میان‌مدت\n"
+        "• روزانه — بلندمدت + Netflow\n• 📊 همه — مقایسه همه تایم‌فریم‌ها\n\n"
+        "<b>حکم‌ها:</b>\n🟢 انباشت = خرید نهنگ‌ها\n🔴 توزیع = فروش نهنگ‌ها\n⚪ خنثی = بدون جهت",
+        reply_markup=main_kb(), parse_mode="HTML",
+    )
 
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
@@ -298,16 +356,38 @@ def make_cmd(tf_key):
     return handler
 
 # ==========================================================
-# ۷. اجرای دائمی
+# ۸. وب‌سرور فیک برای رندر (Web Service)
+# ==========================================================
+class DummyServer(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is alive and running!")
+
+    def log_message(self, format, *args):
+        pass # برای جلوگیری از پر شدن لاگ‌ها
+
+def run_dummy_server():
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(('0.0.0.0', port), DummyServer)
+    server.serve_forever()
+
+# ==========================================================
+# ۹. Main (اجرای دائمی + وب‌سرور)
 # ==========================================================
 def main():
     if not BOT_TOKEN:
         print("❌ TELEGRAM_BOT_TOKEN تنظیم نشده.")
         return
 
+    # ۱. روشن کردن وب‌سرور فیک تا رندر ربات رو نکشه
+    print("🌐 روشن کردن وب‌سرور فیک برای رندر...")
+    threading.Thread(target=run_dummy_server, daemon=True).start()
+
+    # ۲. حلقه اجرای ربات تلگرام
     while True:
         try:
-            print("🚀 ربات روی Render روشن شد — منتظر پیام‌ها...")
+            print("🚀 ربات تلگرام روشن شد — منتظر پیام‌ها...")
             app = Application.builder().token(BOT_TOKEN).build()
             
             app.add_handler(CommandHandler("start", cmd_start))
@@ -317,12 +397,15 @@ def main():
                 app.add_handler(CommandHandler(cmd, make_cmd(tf_key)))
             app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
             
-            # اجرای دائمی
+            # اجرای ربات
             app.run_polling(drop_pending_updates=True)
             
+        except KeyboardInterrupt:
+            print("\n🛑 ربات دستی متوقف شد.")
+            break
         except Exception as e:
-            print(f"⚠️ ربات کرش کرد: {e}")
-            print("⏳ ۱۰ ثانیه صبر و تلاش مجدد...")
+            print(f"⚠️ ربات کرش کرد (دلیل: {e})")
+            print("⏳ ۱۰ ثانیه صبر، سپس تلاش مجدد...")
             time.sleep(10)
 
 if __name__ == "__main__":
