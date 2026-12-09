@@ -1,8 +1,8 @@
 """
-🐋 Bitcoin Whale Analyzer Bot (v9 - Binance Webhook)
-====================================================
-- استفاده از داده‌های دقیق Binance (مخصوص سرورهای خارج از ایران)
-- استفاده از Webhook (کاملاً ۲۴ ساعته و پایدار روی Render)
+🐋 Bitcoin Whale Analyzer Bot (v10 - OKX Final)
+===============================================
+- استفاده از صرافی OKX (دسترسی پایدار از سرورهای رندر)
+- وب‌هوک پایدار
 """
 
 import os
@@ -26,8 +26,8 @@ BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 KOTE_API_KEY = os.environ.get("KOTE_API_KEY", "")
 RENDER_URL = "https://robat-mu2o.onrender.com"
 
-# تنظیمات بایننس
-BINANCE_URL = "https://api.binance.com/api/v3/klines"
+# تنظیمات OKX
+OKX_URL = "https://www.okx.com/api/v5/market/candles"
 
 TIMEFRAMES = {
     "5m":  "۵ دقیقه",
@@ -36,6 +36,12 @@ TIMEFRAMES = {
     "1h":  "۱ ساعته",
     "4h":  "۴ ساعته",
     "1d":  "روزانه",
+}
+
+# نگاشت تایم‌فریم‌ها به فرمت OKX
+OKX_BARS = {
+    "5m": "5m", "15m": "15m", "30m": "30m",
+    "1h": "1H", "4h": "4H", "1d": "1D"
 }
 
 RECENT_CANDLES = {"5m": 12, "15m": 8, "30m": 6, "1h": 12, "4h": 6, "1d": 7}
@@ -66,15 +72,23 @@ def main_kb():
         resize_keyboard=True,
     )
 
-def fetch_klines(interval):
+def fetch_klines(tf_key):
     try:
-        r = requests.get(BINANCE_URL, params={
-            "symbol": "BTCUSDT", "interval": interval, "limit": 100
+        bar = OKX_BARS.get(tf_key, "1H")
+        r = requests.get(OKX_URL, params={
+            "instId": "BTC-USDT", "bar": bar, "limit": 100
         }, timeout=10)
         r.raise_for_status()
-        return r.json()
+        data = r.json()
+        
+        if data.get("code") != "0":
+            print(f"❌ OKX error ({tf_key}): {data.get('msg')}")
+            return None
+            
+        # OKX داده‌ها را از جدید به قدیم می‌دهد، باید برعکسش کنیم
+        return list(reversed(data["data"]))
     except Exception as e:
-        print(f"❌ Binance error ({interval}): {e}")
+        print(f"❌ OKX exception ({tf_key}): {e}")
         return None
 
 def get_netflow():
@@ -107,6 +121,7 @@ def compute_rsi(closes, period=14):
 def analyze(klines, netflow=None, tf_key=None):
     if not klines or len(klines) < 20: return None
     
+    # ایندکس‌های OKX: 0:ts, 1:open, 2:high, 3:low, 4:close, 5:vol
     closes = [float(k[4]) for k in klines]
     volumes = [float(k[5]) for k in klines]
     
@@ -217,7 +232,7 @@ async def run_one(update, key):
     try:
         klines = fetch_klines(key)
         if not klines:
-            await loading.edit_text("❌ خطا در دریافت داده از بایننس")
+            await loading.edit_text("❌ خطا در دریافت داده از OKX")
             return
         nf = get_netflow()
         a = analyze(klines, netflow=nf, tf_key=key)
@@ -239,7 +254,7 @@ async def run_all(update):
             if klines:
                 a = analyze(klines, nf, k)
                 if a: results[k] = a
-            time.sleep(0.5) # جلوگیری از بلاک شدن توسط بایننس
+            time.sleep(0.5) # جلوگیری از بلاک شدن
         await loading.edit_text(report_all(results, nf), parse_mode="HTML")
     except Exception as e:
         print(f"❌ run_all: {e}")
@@ -270,7 +285,7 @@ def main():
     PORT = int(os.environ.get("PORT", 8080))
     print(f"🚀 راه‌اندازی Webhook روی پورت {PORT}...")
 
-    # پاک کردن وب‌هوک قبلی (برای جلوگیری از تداخل)
+    # پاک کردن وب‌هوک قبلی
     requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/deleteWebhook?drop_pending_updates=true")
 
     app = Application.builder().token(BOT_TOKEN).build()
