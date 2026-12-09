@@ -1,10 +1,8 @@
 """
-🐋 Bitcoin Whale Analyzer Bot (v8 - Webhook Edition)
+🐋 Bitcoin Whale Analyzer Bot (v9 - Binance Webhook)
 ====================================================
-- استفاده از Webhook (تلگرام خودش به رندر پیام میده)
-- بدون نیاز به وب‌سرور فیک
-- کاملاً بهینه برای پلن رایگان Render
-- در برابر خوابیدن رندر مقاوم است
+- استفاده از داده‌های دقیق Binance (مخصوص سرورهای خارج از ایران)
+- استفاده از Webhook (کاملاً ۲۴ ساعته و پایدار روی Render)
 """
 
 import os
@@ -26,29 +24,26 @@ from telegram.ext import (
 # ==========================================================
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 KOTE_API_KEY = os.environ.get("KOTE_API_KEY", "")
-CG_MARKET = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart"
-
-# آدرس سایت رندر تو (بدون اسلش آخر)
 RENDER_URL = "https://robat-mu2o.onrender.com"
 
-_cache = {}
-CACHE_TTL = 120
+# تنظیمات بایننس
+BINANCE_URL = "https://api.binance.com/api/v3/klines"
 
 TIMEFRAMES = {
-    "5m":  ("۵ دقیقه",  1,  1),
-    "15m": ("۱۵ دقیقه", 1,  3),
-    "30m": ("۳۰ دقیقه", 1,  6),
-    "1h":  ("۱ ساعته",  7,  1),
-    "4h":  ("۴ ساعته",  7,  4),
-    "1d":  ("روزانه",   90, 1),
+    "5m":  "۵ دقیقه",
+    "15m": "۱۵ دقیقه",
+    "30m": "۳۰ دقیقه",
+    "1h":  "۱ ساعته",
+    "4h":  "۴ ساعته",
+    "1d":  "روزانه",
 }
 
-NETFLOW_WEIGHT = {"5m": 0, "15m": 0, "30m": 0, "1h": 1, "4h": 2, "1d": 3}
 RECENT_CANDLES = {"5m": 12, "15m": 8, "30m": 6, "1h": 12, "4h": 6, "1d": 7}
 RECENT_LABEL = {
     "5m": "۱ ساعت", "15m": "۲ ساعت", "30m": "۳ ساعت",
     "1h": "۱۲ ساعت", "4h": "۲۴ ساعت", "1d": "۷ روز",
 }
+NETFLOW_WEIGHT = {"5m": 0, "15m": 0, "30m": 0, "1h": 1, "4h": 2, "1d": 3}
 
 TEXT_TO_TF = {
     "۵ دقیقه": "5m", "۱۵ دقیقه": "15m", "۳۰ دقیقه": "30m",
@@ -58,7 +53,7 @@ TEXT_TO_TF = {
 }
 
 # ==========================================================
-# ۲. کیبورد و داده‌ها
+# ۲. کیبورد و دریافت داده
 # ==========================================================
 def main_kb():
     return ReplyKeyboardMarkup(
@@ -71,23 +66,16 @@ def main_kb():
         resize_keyboard=True,
     )
 
-def fetch_market(days):
-    now = time.time()
-    cached = _cache.get(days)
-    if cached and now - cached[0] < CACHE_TTL:
-        return cached[1], cached[2]
+def fetch_klines(interval):
     try:
-        r = requests.get(CG_MARKET, params={"vs_currency": "usd", "days": days}, timeout=20)
+        r = requests.get(BINANCE_URL, params={
+            "symbol": "BTCUSDT", "interval": interval, "limit": 100
+        }, timeout=10)
         r.raise_for_status()
-        d = r.json()
-        prices = [p[1] for p in d["prices"]]
-        volumes = [v[1] for v in d["total_volumes"]]
-        if prices:
-            _cache[days] = (now, prices, volumes)
-            return prices, volumes
+        return r.json()
     except Exception as e:
-        print(f"❌ cg: {e}")
-    return None, None
+        print(f"❌ Binance error ({interval}): {e}")
+        return None
 
 def get_netflow():
     if not KOTE_API_KEY: return None
@@ -99,19 +87,9 @@ def get_netflow():
                 if k in raw and isinstance(raw[k], (int, float)):
                     return raw[k]
         if isinstance(raw, (int, float)): return raw
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"❌ netflow: {e}")
     return None
-
-# ==========================================================
-# ۳. تحلیل
-# ==========================================================
-def aggregate(seq, factor, mode="mean"):
-    if factor <= 1 or not seq: return seq
-    n = len(seq) // factor * factor
-    t = seq[:n]
-    fn = np.mean if mode == "mean" else np.sum
-    return [float(fn(t[i:i + factor])) for i in range(0, n, factor)]
 
 def compute_rsi(closes, period=14):
     if len(closes) < period + 1: return 50.0
@@ -123,9 +101,15 @@ def compute_rsi(closes, period=14):
     if al == 0: return 100.0
     return 100 - 100 / (1 + ag / al)
 
-def analyze(prices, volumes, netflow=None, tf_key=None):
-    if not prices or len(prices) < 20: return None
-    closes = prices
+# ==========================================================
+# ۳. تحلیل
+# ==========================================================
+def analyze(klines, netflow=None, tf_key=None):
+    if not klines or len(klines) < 20: return None
+    
+    closes = [float(k[4]) for k in klines]
+    volumes = [float(k[5]) for k in klines]
+    
     rsi = compute_rsi(closes)
     sma_20 = float(np.mean(closes[-20:]))
     is_uptrend = closes[-1] > sma_20
@@ -183,11 +167,6 @@ def analyze(prices, volumes, netflow=None, tf_key=None):
 # ==========================================================
 # ۴. گزارش‌ها
 # ==========================================================
-def fmt_nf(nf):
-    if nf is None: return ""
-    e = "🟢" if nf < 0 else ("🔴" if nf > 0 else "⚪")
-    return f"📥 Netflow روزانه: <b>{nf:,.0f} BTC</b> {e}"
-
 def report_one(label, a, netflow=None, tf_key=None):
     recent_lbl = RECENT_LABEL.get(tf_key, "اخیر")
     L = [
@@ -197,25 +176,28 @@ def report_one(label, a, netflow=None, tf_key=None):
         f"📊 تغییر کل دوره: {a['change']:+.2f}%",
         f"📉 RSI: <b>{a['rsi']:.1f}</b>", f"🐋 کندل‌های پرحجم: <b>{a['spikes']}</b>",
     ]
-    nf = fmt_nf(netflow)
-    if nf: L.append(nf)
+    if netflow is not None:
+        e = "🟢" if netflow < 0 else "🔴"
+        L.append(f"📥 Netflow روزانه: <b>{netflow:,.0f} BTC</b> {e}")
     L += ["─" * 28, f"<b>حکم: {a['verdict']}</b>", f"<i>آرا: 🟢 {a['bull']} | 🔴 {a['bear']}</i>"]
     if a["signals"]:
         L.append("\n<b>سیگنال‌ها:</b>")
         for s in a["signals"]: L.append(f"  • {s}")
     return "\n".join(L)
 
-def report_all(results, netflow=None, errors=None):
+def report_all(results, netflow=None):
     L = ["🐋 <b>تحلیل همه تایم‌فریم‌ها</b>", f"⏰ {datetime.now().strftime('%H:%M:%S')}", "─" * 28]
-    nf = fmt_nf(netflow)
-    if nf: L += [nf, "─" * 28]
-    for k, (label, _, _) in TIMEFRAMES.items():
+    if netflow is not None:
+        e = "🟢" if netflow < 0 else "🔴"
+        L += [f"📥 Netflow روزانه: <b>{netflow:,.0f} BTC</b> {e}", "─" * 28]
+    for k, label in TIMEFRAMES.items():
         if k in results:
             r = results[k]
-            L.append(f"<b>{label}:</b> {r['verdict']} | RSI={r['rsi']:.0f} | {RECENT_LABEL.get(k, 'اخیر')} {r['recent_change']:+.1f}%")
+            L.append(f"<b>{label}:</b> {r['verdict']} | RSI={r['rsi']:.0f} | {RECENT_LABEL[k]} {r['recent_change']:+.1f}%")
     if not results:
         L.append("❌ داده‌ای دریافت نشد")
         return "\n".join(L)
+    
     tb = sum(r["bull"] for r in results.values())
     te = sum(r["bear"] for r in results.values())
     d = tb - te
@@ -231,47 +213,33 @@ def report_all(results, netflow=None, errors=None):
 # ۵. اجرای تحلیل
 # ==========================================================
 async def run_one(update, key):
-    label, days, agg = TIMEFRAMES[key]
-    loading = await update.message.reply_text(f"⏳ در حال تحلیل {label}...")
+    loading = await update.message.reply_text(f"⏳ در حال تحلیل {TIMEFRAMES[key]}...")
     try:
-        p, v = fetch_market(days)
-        if not p:
-            await loading.edit_text(f"❌ خطا در دریافت داده برای {label}")
+        klines = fetch_klines(key)
+        if not klines:
+            await loading.edit_text("❌ خطا در دریافت داده از بایننس")
             return
-        pc = aggregate(p, agg, "mean")
-        vc = aggregate(v, agg, "sum")
         nf = get_netflow()
-        a = analyze(pc, vc, netflow=nf, tf_key=key)
+        a = analyze(klines, netflow=nf, tf_key=key)
         if not a:
             await loading.edit_text("❌ داده کافی نیست")
             return
-        await loading.edit_text(report_one(label, a, nf, tf_key=key), parse_mode="HTML")
+        await loading.edit_text(report_one(TIMEFRAMES[key], a, nf, tf_key=key), parse_mode="HTML")
     except Exception as e:
         print(f"❌ run_one: {e}")
+        await loading.edit_text("❌ خطای داخلی ربات")
 
 async def run_all(update):
     loading = await update.message.reply_text("⏳ تحلیل همه تایم‌فریم‌ها...")
     try:
         nf = get_netflow()
         results = {}
-        
-        p, v = fetch_market(1)
-        if p:
-            for k, f in [("5m", 1), ("15m", 3), ("30m", 6)]:
-                a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
+        for k in TIMEFRAMES.keys():
+            klines = fetch_klines(k)
+            if klines:
+                a = analyze(klines, nf, k)
                 if a: results[k] = a
-
-        p, v = fetch_market(7)
-        if p:
-            for k, f in [("1h", 1), ("4h", 4)]:
-                a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
-                if a: results[k] = a
-
-        p, v = fetch_market(90)
-        if p:
-            a = analyze(p, v, nf, "1d")
-            if a: results["1d"] = a
-
+            time.sleep(0.5) # جلوگیری از بلاک شدن توسط بایننس
         await loading.edit_text(report_all(results, nf), parse_mode="HTML")
     except Exception as e:
         print(f"❌ run_all: {e}")
@@ -280,40 +248,35 @@ async def run_all(update):
 # ۶. هندلرها
 # ==========================================================
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\nاز دکمه‌های پایین انتخاب کن:", reply_markup=main_kb(), parse_mode="HTML")
-
-async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("ℹ️ <b>راهنما</b>\n\nدکمه‌ها:\n• ۵/۱۵/۳۰ دقیقه\n• ۱/۴ ساعته\n• روزانه\n• 📊 همه", reply_markup=main_kb(), parse_mode="HTML")
+    await update.message.reply_text("🐋 <b>ربات تحلیل نهنگ‌ها</b>\n\nیک تایم‌فریم انتخاب کن:", reply_markup=main_kb(), parse_mode="HTML")
 
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text.strip()
-    key = TEXT_TO_TF.get(text)
+    key = TEXT_TO_TF.get(update.message.text.strip())
     if not key:
-        await update.message.reply_text("❓ از دکمه‌های پایین استفاده کن یا /help", reply_markup=main_kb())
+        await update.message.reply_text("❓ از دکمه‌های پایین استفاده کن.", reply_markup=main_kb())
         return
-    if key == "help": await cmd_help(update, ctx)
-    elif key == "all": await run_all(update)
-    elif key in TIMEFRAMES: await run_one(update, key)
+    if key == "help":
+        await update.message.reply_text("ℹ️ دکمه‌ها را بزنید تا تحلیل انجام شود.", reply_markup=main_kb())
+    elif key == "all":
+        await run_all(update)
+    elif key in TIMEFRAMES:
+        await run_one(update, key)
 
 # ==========================================================
-# ۷. اجرای Webhook (بدون Polling)
+# ۷. اجرای Webhook
 # ==========================================================
 def main():
-    if not BOT_TOKEN:
-        print("❌ TELEGRAM_BOT_TOKEN تنظیم نشده.")
-        return
-
+    if not BOT_TOKEN: return
     PORT = int(os.environ.get("PORT", 8080))
     print(f"🚀 راه‌اندازی Webhook روی پورت {PORT}...")
 
+    # پاک کردن وب‌هوک قبلی (برای جلوگیری از تداخل)
+    requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/deleteWebhook?drop_pending_updates=true")
+
     app = Application.builder().token(BOT_TOKEN).build()
-    
     app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("help", cmd_help))
-    app.add_handler(CommandHandler("all", lambda u, c: run_all(u)))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
-    # این خط جادویی، رندر رو به تلگرام وصل می‌کنه!
     app.run_webhook(
         listen="0.0.0.0",
         port=PORT,
