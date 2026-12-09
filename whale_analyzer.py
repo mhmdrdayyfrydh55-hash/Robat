@@ -1,9 +1,16 @@
 """
-🐋 Bitcoin Whale Analyzer Bot (v4)
-==================================
-- Netflow روی همه تایم‌فریم‌ها اثر می‌گذارد
-- Retry برای CoinGecko
-- نمایش شفاف تغییر اخیر + تغییر دوره
+🐋 Bitcoin Whale Analyzer Bot (v5 - Final)
+==========================================
+- کیبورد معمولی پایین صفحه (Reply Keyboard)
+- ۳ درخواست هوشمندانه به CoinGecko (بدون rate limit)
+- Netflow با وزن در تحلیل
+- کامندها + دکمه‌ها هر دو فعال
+
+نصب:
+    pip install -r requirements.txt
+
+اجرا:
+    python bot.py
 """
 
 import os
@@ -15,8 +22,10 @@ from datetime import datetime
 from dotenv import load_dotenv
 load_dotenv()
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+from telegram import Update, ReplyKeyboardMarkup
+from telegram.ext import (
+    Application, CommandHandler, MessageHandler, filters, ContextTypes
+)
 
 # ==========================================================
 # ۱. تنظیمات
@@ -25,36 +34,64 @@ BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 KOTE_API_KEY = os.environ.get("KOTE_API_KEY", "")
 CG_MARKET = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart"
 
+# هر تایم‌فریم: (برچسب, روز داده, ضریب تجمیع)
 TIMEFRAMES = {
     "5m":  ("۵ دقیقه",  1,  1),
     "15m": ("۱۵ دقیقه", 1,  3),
     "30m": ("۳۰ دقیقه", 1,  6),
-    "1h":  ("۱ ساعته",  2,  1),
+    "1h":  ("۱ ساعته",  7,  1),
     "4h":  ("۴ ساعته",  7,  4),
     "1d":  ("روزانه",   90, 1),
 }
 
-# وزن Netflow برای هر تایم‌فریم (روزانه تأثیر بیشتری دارد)
-NETFLOW_WEIGHT = {
-    "5m": 0, "15m": 0, "30m": 0,
-    "1h": 1, "4h": 2, "1d": 3,
+NETFLOW_WEIGHT = {"5m": 0, "15m": 0, "30m": 0, "1h": 1, "4h": 2, "1d": 3}
+
+# نگاشت متن دکمه به کلید تایم‌فریم
+TEXT_TO_TF = {
+    "۵ دقیقه": "5m", "۱۵ دقیقه": "15m", "۳۰ دقیقه": "30m",
+    "۱ ساعته": "1h", "۴ ساعته": "4h", "روزانه": "1d",
+    "📊 همه تایم‌فریم‌ها": "all",
+    "ℹ️ راهنما": "help",
+}
+
+# نگاشت کامند به کلید
+CMD_TO_TF = {
+    "tf5m": "5m", "tf15m": "15m", "tf30m": "30m",
+    "tf1h": "1h", "tf4h": "4h", "tf1d": "1d",
 }
 
 
 # ==========================================================
-# ۲. دریافت داده با retry
+# ۲. کیبورد
 # ==========================================================
-def fetch_market(days: int, retries: int = 3):
-    """دریافت داده از CoinGecko با تلاش مجدد در صورت خطا."""
+def main_kb():
+    return ReplyKeyboardMarkup(
+        [
+            ["۵ دقیقه", "۱۵ دقیقه"],
+            ["۳۰ دقیقه", "۱ ساعته"],
+            ["۴ ساعته", "روزانه"],
+            ["📊 همه تایم‌فریم‌ها", "ℹ️ راهنما"],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
+
+
+# ==========================================================
+# ۳. دریافت داده
+# ==========================================================
+def fetch_market(days, retries=4):
     for attempt in range(retries):
         try:
             r = requests.get(
                 CG_MARKET,
                 params={"vs_currency": "usd", "days": days},
-                timeout=20,
+                timeout=25,
             )
-            if r.status_code == 429:  # rate limit
-                time.sleep(5 * (attempt + 1))
+            if r.status_code == 429:
+                wait = 15 * (attempt + 1)
+                print(f"⏸️ Rate limit — {wait}s صبر...")
+                time.sleep(wait)
                 continue
             r.raise_for_status()
             d = r.json()
@@ -64,7 +101,7 @@ def fetch_market(days: int, retries: int = 3):
                 return prices, volumes
         except Exception as e:
             print(f"❌ CoinGecko (attempt {attempt+1}): {e}")
-            time.sleep(3)
+            time.sleep(5)
     return None, None
 
 
@@ -86,7 +123,7 @@ def get_netflow():
 
 
 # ==========================================================
-# ۳. موتور تحلیل
+# ۴. موتور تحلیل
 # ==========================================================
 def aggregate(seq, factor, mode="mean"):
     if factor <= 1 or not seq:
@@ -111,7 +148,6 @@ def compute_rsi(closes, period=14):
 
 
 def analyze(prices, volumes, netflow=None, tf_key=None):
-    """تحلیل کامل با در نظر گرفتن Netflow."""
     if not prices or len(prices) < 15:
         return None
 
@@ -145,7 +181,7 @@ def analyze(prices, volumes, netflow=None, tf_key=None):
     elif spikes >= 2 and recent_change > 0.5:
         bear += 2; signals.append("🔴 حجم بالا + رشد قیمت → توزیع")
 
-    # ---- Netflow (وزن‌دار بر اساس تایم‌فریم) ----
+    # ---- Netflow ----
     if netflow is not None and tf_key:
         w = NETFLOW_WEIGHT.get(tf_key, 0)
         if w > 0:
@@ -171,26 +207,21 @@ def analyze(prices, volumes, netflow=None, tf_key=None):
     else:            verdict = "🔴🔴 توزیع قوی"
 
     return {
-        "price": closes[-1],
-        "change": period_change,
-        "recent_change": recent_change,
-        "rsi": rsi,
-        "spikes": spikes,
-        "verdict": verdict,
-        "signals": signals,
-        "bull": bull,
-        "bear": bear,
+        "price": closes[-1], "change": period_change,
+        "recent_change": recent_change, "rsi": rsi,
+        "spikes": spikes, "verdict": verdict,
+        "signals": signals, "bull": bull, "bear": bear,
     }
 
 
 # ==========================================================
-# ۴. گزارش‌ها
+# ۵. گزارش‌ها
 # ==========================================================
 def fmt_netflow(nf):
     if nf is None:
         return ""
     e = "🟢" if nf < 0 else ("🔴" if nf > 0 else "⚪")
-    return f"\n📥 Netflow روزانه: <b>{nf:,.0f} BTC</b> {e}"
+    return f"📥 Netflow روزانه: <b>{nf:,.0f} BTC</b> {e}"
 
 
 def report_one(label, a, netflow=None):
@@ -199,14 +230,14 @@ def report_one(label, a, netflow=None):
         f"⏰ {datetime.now().strftime('%H:%M:%S')}",
         "─" * 28,
         f"💰 قیمت: <b>${a['price']:,.0f}</b>",
-        f"📊 تغییر اخیر (نیمه دوره): {a['recent_change']:+.2f}%",
-        f"📊 تغییر از ابتدای دوره: {a['change']:+.2f}%",
+        f"📊 تغییر اخیر: {a['recent_change']:+.2f}%",
+        f"📊 تغییر دوره: {a['change']:+.2f}%",
         f"📉 RSI: <b>{a['rsi']:.1f}</b>",
-        f"🐋 کندل‌های پرحجم اخیر: <b>{a['spikes']}</b>",
+        f"🐋 کندل‌های پرحجم: <b>{a['spikes']}</b>",
     ]
-    nf_line = fmt_netflow(netflow)
-    if nf_line:
-        L.append(nf_line.strip())
+    nf = fmt_netflow(netflow)
+    if nf:
+        L.append(nf)
     L += [
         "─" * 28,
         f"<b>حکم: {a['verdict']}</b>",
@@ -225,9 +256,9 @@ def report_all(results, netflow=None, errors=None):
         f"⏰ {datetime.now().strftime('%H:%M:%S')}",
         "─" * 28,
     ]
-    nf_line = fmt_netflow(netflow)
-    if nf_line:
-        L += [nf_line.strip(), "─" * 28]
+    nf = fmt_netflow(netflow)
+    if nf:
+        L += [nf, "─" * 28]
 
     for k, (label, _, _) in TIMEFRAMES.items():
         if k in results:
@@ -244,11 +275,11 @@ def report_all(results, netflow=None, errors=None):
     tb = sum(r["bull"] for r in results.values())
     te = sum(r["bear"] for r in results.values())
     d = tb - te
-    if d >= 5:    overall = "🟢🟢 انباشت قوی در اکثر تایم‌فریم‌ها"
+    if d >= 5:    overall = "🟢🟢 انباشت قوی"
     elif d >= 2:  overall = "🟢 انباشت ملایم"
     elif d >= -1: overall = "⚪ خنثی"
     elif d >= -4: overall = "🔴 توزیع ملایم"
-    else:         overall = "🔴🔴 توزیع قوی در اکثر تایم‌فریم‌ها"
+    else:         overall = "🔴🔴 توزیع قوی"
 
     L += [
         "─" * 28,
@@ -256,140 +287,185 @@ def report_all(results, netflow=None, errors=None):
         f"<i>مجموع آرا: 🟢 {tb} | 🔴 {te}</i>",
     ]
     if errors:
-        L.append(f"\n⚠️ <i>دریافت داده ناموفق: {', '.join(errors)}</i>")
+        L.append(f"\n⚠️ <i>ناموفق: {', '.join(errors)}</i>")
     return "\n".join(L)
 
 
 # ==========================================================
-# ۵. کیبوردها
+# ۶. منطق اجرا
 # ==========================================================
-def main_kb():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("۵ دقیقه", callback_data="tf_5m"),
-         InlineKeyboardButton("۱۵ دقیقه", callback_data="tf_15m")],
-        [InlineKeyboardButton("۳۰ دقیقه", callback_data="tf_30m"),
-         InlineKeyboardButton("۱ ساعته", callback_data="tf_1h")],
-        [InlineKeyboardButton("۴ ساعته", callback_data="tf_4h"),
-         InlineKeyboardButton("روزانه", callback_data="tf_1d")],
-        [InlineKeyboardButton("📊 همه تایم‌فریم‌ها", callback_data="tf_all")],
-    ])
+async def run_one(update, key):
+    label, days, agg = TIMEFRAMES[key]
+    loading = await update.message.reply_text(
+        f"⏳ در حال تحلیل {label}...", reply_markup=main_kb()
+    )
+    p, v = fetch_market(days)
+    if not p:
+        await loading.edit_text(
+            f"❌ خطا در دریافت داده برای {label}\n"
+            f"💡 چند لحظه صبر کن و دوباره تلاش کن.",
+            reply_markup=main_kb(),
+        )
+        return
+
+    pc = aggregate(p, agg, "mean")
+    vc = aggregate(v, agg, "sum")
+    nf = get_netflow()
+    a = analyze(pc, vc, netflow=nf, tf_key=key)
+    if not a:
+        await loading.edit_text(
+            f"❌ داده کافی نیست ({len(p)} کندل)", reply_markup=main_kb()
+        )
+        return
+
+    await loading.edit_text(
+        report_one(label, a, nf), reply_markup=main_kb(), parse_mode="HTML"
+    )
 
 
-def back_kb(interval=None):
-    if interval:
-        return InlineKeyboardMarkup([[
-            InlineKeyboardButton("🔄 بروزرسانی", callback_data=f"tf_{interval}"),
-            InlineKeyboardButton("🔙 منوی اصلی", callback_data="menu"),
-        ]])
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("🔙 منوی اصلی", callback_data="menu"),
-    ]])
+async def run_all(update):
+    loading = await update.message.reply_text(
+        "⏳ در حال تحلیل همه تایم‌فریم‌ها (حدود ۳۰ ثانیه)...",
+        reply_markup=main_kb(),
+    )
+    nf = get_netflow()
+    results = {}
+    errors = []
+
+    # گروه ۱: days=1 → 5m, 15m, 30m
+    p1, v1 = fetch_market(1)
+    if p1 and len(p1) >= 15:
+        for k, factor in [("5m", 1), ("15m", 3), ("30m", 6)]:
+            a = analyze(
+                aggregate(p1, factor, "mean"),
+                aggregate(v1, factor, "sum"),
+                netflow=nf, tf_key=k,
+            )
+            if a:
+                results[k] = a
+            else:
+                errors.append(TIMEFRAMES[k][0])
+    else:
+        errors += ["۵ دقیقه", "۱۵ دقیقه", "۳۰ دقیقه"]
+
+    time.sleep(6)
+
+    # گروه ۲: days=7 → 1h, 4h
+    p2, v2 = fetch_market(7)
+    if p2 and len(p2) >= 15:
+        for k, factor in [("1h", 1), ("4h", 4)]:
+            a = analyze(
+                aggregate(p2, factor, "mean"),
+                aggregate(v2, factor, "sum"),
+                netflow=nf, tf_key=k,
+            )
+            if a:
+                results[k] = a
+            else:
+                errors.append(TIMEFRAMES[k][0])
+    else:
+        errors += ["۱ ساعته", "۴ ساعته"]
+
+    time.sleep(6)
+
+    # گروه ۳: days=90 → 1d
+    p3, v3 = fetch_market(90)
+    if p3 and len(p3) >= 15:
+        a = analyze(p3, v3, netflow=nf, tf_key="1d")
+        if a:
+            results["1d"] = a
+        else:
+            errors.append("روزانه")
+    else:
+        errors.append("روزانه")
+
+    await loading.edit_text(
+        report_all(results, nf, errors),
+        reply_markup=main_kb(), parse_mode="HTML",
+    )
 
 
 # ==========================================================
-# ۶. هندلرها
+# ۷. هندلرها
 # ==========================================================
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\nیک تایم‌فریم انتخاب کن:",
+        "🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\n"
+        "از دکمه‌های پایین صفحه یک تایم‌فریم انتخاب کن:",
         reply_markup=main_kb(), parse_mode="HTML",
     )
 
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "ℹ️ <b>راهنما</b>\n\n/start — منو\n/help — راهنما\n\n"
-        "<b>حکم‌ها:</b>\n🟢 انباشت = بزرگان در حال خرید\n"
-        "🔴 توزیع = بزرگان در حال فروش\n⚪ خنثی = بدون جهت واضح\n\n"
-        "<b>سیگنال‌ها:</b>\n• RSI\n• کندل‌های پرحجم\n"
-        "• Netflow (با وزن بیشتر در ۴ ساعته و روزانه)",
-        parse_mode="HTML",
+        "ℹ️ <b>راهنما</b>\n\n"
+        "<b>دکمه‌های پایین صفحه:</b>\n"
+        "• ۵ / ۱۵ / ۳۰ دقیقه — تحلیل کوتاه‌مدت\n"
+        "• ۱ / ۴ ساعته — تحلیل میان‌مدت\n"
+        "• روزانه — تحلیل بلندمدت + Netflow\n"
+        "• 📊 همه — مقایسه همه تایم‌فریم‌ها\n\n"
+        "<b>کامندها:</b>\n"
+        "/start — شروع\n"
+        "/help — همین پیام\n"
+        "/all — همه تایم‌فریم‌ها\n"
+        "/tf5m /tf15m /tf30m — دقیقه‌ای\n"
+        "/tf1h /tf4h /tf1d — ساعتی و روزانه\n\n"
+        "<b>حکم‌ها:</b>\n"
+        "🟢 انباشت = بزرگان در حال خرید\n"
+        "🔴 توزیع = بزرگان در حال فروش\n"
+        "⚪ خنثی = بدون جهت واضح",
+        reply_markup=main_kb(), parse_mode="HTML",
     )
 
 
-async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    data = q.data
-
-    if data == "menu":
-        await q.edit_message_text(
-            "🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\nیک تایم‌فریم انتخاب کن:",
-            reply_markup=main_kb(), parse_mode="HTML",
+async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.strip()
+    key = TEXT_TO_TF.get(text)
+    if not key:
+        await update.message.reply_text(
+            "❓ دکمه‌های پایین صفحه رو استفاده کن یا /help رو بزن.",
+            reply_markup=main_kb(),
         )
         return
 
-    # ---- همه تایم‌فریم‌ها ----
-    if data == "tf_all":
-        await q.edit_message_text("⏳ در حال تحلیل همه تایم‌فریم‌ها (حدود ۲۰ ثانیه)...")
-        netflow = get_netflow()
-        results = {}
-        errors = []
-        for k, (label, days, agg) in TIMEFRAMES.items():
-            p, v = fetch_market(days)
-            if not p or len(p) < 15:
-                errors.append(label)
-                time.sleep(1)
-                continue
-            pc = aggregate(p, agg, "mean")
-            vc = aggregate(v, agg, "sum")
-            a = analyze(pc, vc, netflow=netflow, tf_key=k)
-            if a:
-                results[k] = a
-            else:
-                errors.append(label)
-            time.sleep(1)
+    if key == "help":
+        await cmd_help(update, ctx)
+    elif key == "all":
+        await run_all(update)
+    elif key in TIMEFRAMES:
+        await run_one(update, key)
 
-        report = report_all(results, netflow, errors)
-        await q.edit_message_text(report, reply_markup=back_kb(), parse_mode="HTML")
-        return
 
-    # ---- یک تایم‌فریم ----
-    if data.startswith("tf_"):
-        key = data[3:]
-        if key not in TIMEFRAMES:
-            return
-        label, days, agg = TIMEFRAMES[key]
-        await q.edit_message_text(f"⏳ در حال تحلیل {label}...")
+async def cmd_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await run_all(update)
 
-        p, v = fetch_market(days)
-        if not p:
-            await q.edit_message_text(
-                f"❌ خطا در دریافت داده از CoinGecko برای {label}",
-                reply_markup=back_kb(key),
-            )
-            return
 
-        pc = aggregate(p, agg, "mean")
-        vc = aggregate(v, agg, "sum")
-        netflow = get_netflow()
-        a = analyze(pc, vc, netflow=netflow, tf_key=key)
-
-        if not a:
-            await q.edit_message_text(
-                f"❌ داده کافی نیست ({len(p)} کندل)",
-                reply_markup=back_kb(key),
-            )
-            return
-
-        await q.edit_message_text(
-            report_one(label, a, netflow),
-            reply_markup=back_kb(key), parse_mode="HTML",
-        )
+def make_cmd_handler(tf_key):
+    async def handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await run_one(update, tf_key)
+    return handler
 
 
 # ==========================================================
-# ۷. اجرا
+# ۸. اجرا
 # ==========================================================
 def main():
     if not BOT_TOKEN:
         print("❌ TELEGRAM_BOT_TOKEN تنظیم نشده.")
         return
+
     app = Application.builder().token(BOT_TOKEN).build()
+
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
-    app.add_handler(CallbackQueryHandler(on_button))
-    print("🚀 ربات روشن است")
+    app.add_handler(CommandHandler("all", cmd_all))
+
+    for cmd, tf_key in CMD_TO_TF.items():
+        app.add_handler(CommandHandler(cmd, make_cmd_handler(tf_key)))
+
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+
+    print("🚀 ربات روشن است — Ctrl+C برای توقف")
     app.run_polling(drop_pending_updates=True)
 
 
