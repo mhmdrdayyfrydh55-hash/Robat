@@ -1,10 +1,11 @@
 """
-🐋 Bitcoin Whale Analyzer Bot (v6)
-==================================
+🐋 Bitcoin Whale Analyzer Bot (v7 - Final)
+==========================================
 - Reply Keyboard پایین صفحه
-- Caching (۲ دقیقه) برای جلوگیری از rate limit
-- asyncio.to_thread برای جلوگیری از بلاک شدن ربات
-- مدیریت خطا کامل
+- Caching ۲ دقیقه‌ای
+- asyncio.to_thread (بدون بلاک)
+- «تغییر اخیر» معنی‌دار برای هر تایم‌فریم
+- Netflow وزن‌دار در تحلیل
 """
 
 import asyncio
@@ -29,7 +30,6 @@ BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 KOTE_API_KEY = os.environ.get("KOTE_API_KEY", "")
 CG_MARKET = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart"
 
-# کش ۲ دقیقه‌ای
 _cache = {}
 CACHE_TTL = 120
 
@@ -41,7 +41,22 @@ TIMEFRAMES = {
     "4h":  ("۴ ساعته",  7,  4),
     "1d":  ("روزانه",   90, 1),
 }
+
 NETFLOW_WEIGHT = {"5m": 0, "15m": 0, "30m": 0, "1h": 1, "4h": 2, "1d": 3}
+
+# تعداد کندل‌های اخیر برای محاسبه «تغییر اخیر»
+RECENT_CANDLES = {
+    "5m": 12,   # ۱ ساعت گذشته
+    "15m": 8,   # ۲ ساعت گذشته
+    "30m": 6,   # ۳ ساعت گذشته
+    "1h": 12,   # ۱۲ ساعت گذشته
+    "4h": 6,    # ۲۴ ساعت گذشته
+    "1d": 7,    # ۷ روز گذشته
+}
+RECENT_LABEL = {
+    "5m": "۱ ساعت", "15m": "۲ ساعت", "30m": "۳ ساعت",
+    "1h": "۱۲ ساعت", "4h": "۲۴ ساعت", "1d": "۷ روز",
+}
 
 TEXT_TO_TF = {
     "۵ دقیقه": "5m", "۱۵ دقیقه": "15m", "۳۰ دقیقه": "30m",
@@ -75,7 +90,6 @@ def main_kb():
 # ۳. دریافت داده
 # ==========================================================
 def fetch_market(days, retries=3):
-    """دریافت داده از CoinGecko با cache و retry."""
     now = time.time()
     cached = _cache.get(days)
     if cached and now - cached[0] < CACHE_TTL:
@@ -159,17 +173,23 @@ def compute_rsi(closes, period=14):
 def analyze(prices, volumes, netflow=None, tf_key=None):
     if not prices or len(prices) < 15:
         return None
+
     closes = prices
     rsi = compute_rsi(closes)
-    half = len(closes) // 2
-    rc = (closes[-1] - closes[half]) / closes[half] * 100
-    pc = (closes[-1] - closes[0]) / closes[0] * 100
+
+    # «اخیر» = تغییر در N کندل آخر با معنی واقعی
+    n_recent = RECENT_CANDLES.get(tf_key, 10)
+    idx = max(0, len(closes) - n_recent - 1)
+    recent_change = (closes[-1] - closes[idx]) / closes[idx] * 100
+    period_change = (closes[-1] - closes[0]) / closes[0] * 100
+
     avg_v = float(np.mean(volumes)) if volumes else 1.0
     spikes = sum(1 for v in volumes[-10:] if v > 2.5 * avg_v)
 
     bull, bear = 0, 0
     signals = []
 
+    # RSI
     if rsi < 30:
         bull += 2; signals.append(f"🟢 RSI={rsi:.0f} اشباع فروش")
     elif rsi < 40:
@@ -181,23 +201,30 @@ def analyze(prices, volumes, netflow=None, tf_key=None):
     elif rsi > 60:
         bear += 1; signals.append(f"🔴 RSI={rsi:.0f} نزدیک اشباع خرید")
 
-    if spikes >= 2 and rc < -0.5:
+    # کندل‌های پرحجم
+    if spikes >= 2 and recent_change < -0.5:
         bull += 2; signals.append("🟢 حجم بالا + افت → جذب نهنگ")
-    elif spikes >= 2 and rc > 0.5:
+    elif spikes >= 2 and recent_change > 0.5:
         bear += 2; signals.append("🔴 حجم بالا + رشد → توزیع")
 
+    # Netflow وزن‌دار
     if netflow is not None and tf_key:
         w = NETFLOW_WEIGHT.get(tf_key, 0)
         if w > 0:
             if netflow <= -500:
-                bull += w * 2; signals.append(f"🟢 Netflow={netflow:.0f} BTC خروج قوی")
+                bull += w * 2
+                signals.append(f"🟢 Netflow={netflow:.0f} BTC (خروج قوی از صرافی)")
             elif netflow <= -100:
-                bull += w; signals.append(f"🟢 Netflow={netflow:.0f} BTC خروج")
+                bull += w
+                signals.append(f"🟢 Netflow={netflow:.0f} BTC (خروج از صرافی)")
             elif netflow >= 500:
-                bear += w * 2; signals.append(f"🔴 Netflow={netflow:.0f} BTC ورود قوی")
+                bear += w * 2
+                signals.append(f"🔴 Netflow={netflow:.0f} BTC (ورود قوی به صرافی)")
             elif netflow >= 100:
-                bear += w; signals.append(f"🔴 Netflow={netflow:.0f} BTC ورود")
+                bear += w
+                signals.append(f"🔴 Netflow={netflow:.0f} BTC (ورود به صرافی)")
 
+    # صدور حکم
     diff = bull - bear
     if diff >= 4:    verdict = "🟢🟢 انباشت قوی"
     elif diff >= 1:  verdict = "🟢 انباشت ملایم"
@@ -206,9 +233,15 @@ def analyze(prices, volumes, netflow=None, tf_key=None):
     else:            verdict = "🔴🔴 توزیع قوی"
 
     return {
-        "price": closes[-1], "change": pc, "recent_change": rc,
-        "rsi": rsi, "spikes": spikes, "verdict": verdict,
-        "signals": signals, "bull": bull, "bear": bear,
+        "price": closes[-1],
+        "change": period_change,
+        "recent_change": recent_change,
+        "rsi": rsi,
+        "spikes": spikes,
+        "verdict": verdict,
+        "signals": signals,
+        "bull": bull,
+        "bear": bear,
     }
 
 
@@ -222,14 +255,15 @@ def fmt_nf(nf):
     return f"📥 Netflow روزانه: <b>{nf:,.0f} BTC</b> {e}"
 
 
-def report_one(label, a, netflow=None):
+def report_one(label, a, netflow=None, tf_key=None):
+    recent_lbl = RECENT_LABEL.get(tf_key, "اخیر")
     L = [
         f"🐋 <b>تحلیل {label}</b>",
         f"⏰ {datetime.now().strftime('%H:%M:%S')}",
         "─" * 28,
         f"💰 قیمت: <b>${a['price']:,.0f}</b>",
-        f"📊 تغییر اخیر: {a['recent_change']:+.2f}%",
-        f"📊 تغییر دوره: {a['change']:+.2f}%",
+        f"📊 تغییر {recent_lbl}: <b>{a['recent_change']:+.2f}%</b>",
+        f"📊 تغییر کل دوره: {a['change']:+.2f}%",
         f"📉 RSI: <b>{a['rsi']:.1f}</b>",
         f"🐋 کندل‌های پرحجم: <b>{a['spikes']}</b>",
     ]
@@ -257,16 +291,20 @@ def report_all(results, netflow=None, errors=None):
     nf = fmt_nf(netflow)
     if nf:
         L += [nf, "─" * 28]
+
     for k, (label, _, _) in TIMEFRAMES.items():
         if k in results:
             r = results[k]
+            rl = RECENT_LABEL.get(k, "اخیر")
             L.append(
                 f"<b>{label}:</b> {r['verdict']} | "
-                f"RSI={r['rsi']:.0f} | اخیر {r['recent_change']:+.1f}%"
+                f"RSI={r['rsi']:.0f} | {rl} {r['recent_change']:+.1f}%"
             )
+
     if not results:
         L.append("❌ داده‌ای دریافت نشد")
         return "\n".join(L)
+
     tb = sum(r["bull"] for r in results.values())
     te = sum(r["bear"] for r in results.values())
     d = tb - te
@@ -275,6 +313,7 @@ def report_all(results, netflow=None, errors=None):
     elif d >= -1: overall = "⚪ خنثی"
     elif d >= -4: overall = "🔴 توزیع ملایم"
     else:         overall = "🔴🔴 توزیع قوی"
+
     L += [
         "─" * 28,
         f"<b>حکم کلی: {overall}</b>",
@@ -306,8 +345,10 @@ async def run_one(update, key):
         if not a:
             await loading.edit_text(f"❌ داده کافی نیست ({len(p)} کندل)")
             return
-        # ⚠️ بدون reply_markup — این باگ قبلی بود
-        await loading.edit_text(report_one(label, a, nf), parse_mode="HTML")
+        await loading.edit_text(
+            report_one(label, a, nf, tf_key=key),
+            parse_mode="HTML",
+        )
     except Exception as e:
         print(f"❌ run_one: {e}")
         try:
@@ -328,7 +369,11 @@ async def run_all(update):
         p, v = await asyncio.to_thread(fetch_market, 1)
         if p:
             for k, f in [("5m", 1), ("15m", 3), ("30m", 6)]:
-                a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
+                a = analyze(
+                    aggregate(p, f, "mean"),
+                    aggregate(v, f, "sum"),
+                    nf, k,
+                )
                 if a:
                     results[k] = a
                 else:
@@ -342,7 +387,11 @@ async def run_all(update):
         p, v = await asyncio.to_thread(fetch_market, 7)
         if p:
             for k, f in [("1h", 1), ("4h", 4)]:
-                a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
+                a = analyze(
+                    aggregate(p, f, "mean"),
+                    aggregate(v, f, "sum"),
+                    nf, k,
+                )
                 if a:
                     results[k] = a
                 else:
@@ -363,7 +412,10 @@ async def run_all(update):
         else:
             errors.append("روزانه")
 
-        await loading.edit_text(report_all(results, nf, errors), parse_mode="HTML")
+        await loading.edit_text(
+            report_all(results, nf, errors),
+            parse_mode="HTML",
+        )
     except Exception as e:
         print(f"❌ run_all: {e}")
         try:
@@ -379,7 +431,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "🐋 <b>ربات تحلیل نهنگ‌های بیت‌کوین</b>\n\n"
         "از دکمه‌های پایین یک تایم‌فریم انتخاب کن:",
-        reply_markup=main_kb(), parse_mode="HTML",
+        reply_markup=main_kb(),
+        parse_mode="HTML",
     )
 
 
@@ -398,12 +451,12 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "🟢 انباشت = بزرگان در حال خرید\n"
         "🔴 توزیع = بزرگان در حال فروش\n"
         "⚪ خنثی = بدون جهت واضح",
-        reply_markup=main_kb(), parse_mode="HTML",
+        reply_markup=main_kb(),
+        parse_mode="HTML",
     )
 
 
 async def cmd_debug(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    """دستور دیباگ — وضعیت APIها را نشان می‌دهد."""
     msg = await update.message.reply_text("🔍 در حال دیباگ...")
     lines = ["🔍 <b>وضعیت APIها:</b>", ""]
     for days in (1, 7, 90):
