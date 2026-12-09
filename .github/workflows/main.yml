@@ -37,4 +37,4 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           KOTE_API_KEY: ${{ secrets.KOTE_API_KEY }}
           RUN_SECONDS: 180       # ۳ دقیقه روشن باشد
-        run: python bot.py
+        run: python whale_analyzer.py
