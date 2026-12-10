@@ -1,0 +1,38 @@
+name: 🐋 Whale Analyzer Auto-Report
+
+on:
+  schedule:
+    # دقیقه‌های 0، 16، 32 و 48 هر ساعت (تقریباً هر ۱۶ دقیقه یک بار)
+    - cron: '0,16,32,48 * * * *'
+  workflow_dispatch: # این گزینه به تو اجازه میده دستی هم رانش کنی
+
+concurrency:
+  group: whale-report
+  cancel-in-progress: false
+
+jobs:
+  analyze-and-send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5 # اگر بیشتر طول کشید، خودش کنسل میشه تا دقیقه‌هایت هدر نره
+
+    steps:
+      - name: 📥 Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 🚀 Run Analyzer Script
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          KOTE_API_KEY: ${{ secrets.KOTE_API_KEY }}
+        run: python whale_analyzer.py
