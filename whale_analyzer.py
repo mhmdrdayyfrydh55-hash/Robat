@@ -1,9 +1,9 @@
 """
-🐋 Bitcoin Whale Analyzer Bot (v11 - OKX Index Final)
-=====================================================
-- استفاده از دیتای شاخص (Index) صرافی OKX (ترکیبی از چندین صرافی بزرگ)
-- بسیار نزدیک به دیتای CoinGecko
-- استفاده از Webhook (کاملاً ۲۴ ساعته و پایدار روی Render)
+🐋 Bitcoin Whale Analyzer (One-Shot Script)
+===========================================
+- استفاده از CoinGecko (دیتای دقیق کل بازار)
+- بدون دکمه، بدون وب‌هوک
+- هر بار که اجرا شود، یک گزارش کامل می‌فرستد و تمام می‌شود
 """
 
 import os
@@ -15,82 +15,42 @@ from datetime import datetime
 from dotenv import load_dotenv
 load_dotenv()
 
-from telegram import Update, ReplyKeyboardMarkup
-from telegram.ext import (
-    Application, CommandHandler, MessageHandler, filters, ContextTypes
-)
-
 # ==========================================================
 # ۱. تنظیمات
 # ==========================================================
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 KOTE_API_KEY = os.environ.get("KOTE_API_KEY", "")
-RENDER_URL = "https://robat-mu2o.onrender.com"
-
-# تغییر به API شاخص OKX (میانگین چند صرافی)
-OKX_INDEX_URL = "https://www.okx.com/api/v5/market/index-candles"
+CG_MARKET = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart"
 
 TIMEFRAMES = {
-    "5m":  "۵ دقیقه",
-    "15m": "۱۵ دقیقه",
-    "30m": "۳۰ دقیقه",
-    "1h":  "۱ ساعته",
-    "4h":  "۴ ساعته",
-    "1d":  "روزانه",
+    "5m":  ("۵ دقیقه",  1,  1),
+    "15m": ("۱۵ دقیقه", 1,  3),
+    "30m": ("۳۰ دقیقه", 1,  6),
+    "1h":  ("۱ ساعته",  7,  1),
+    "4h":  ("۴ ساعته",  7,  4),
+    "1d":  ("روزانه",   90, 1),
 }
 
-# نگاشت تایم‌فریم‌ها به فرمت OKX
-OKX_BARS = {
-    "5m": "5m", "15m": "15m", "30m": "30m",
-    "1h": "1H", "4h": "4H", "1d": "1D"
-}
-
+NETFLOW_WEIGHT = {"5m": 0, "15m": 0, "30m": 0, "1h": 1, "4h": 2, "1d": 3}
 RECENT_CANDLES = {"5m": 12, "15m": 8, "30m": 6, "1h": 12, "4h": 6, "1d": 7}
 RECENT_LABEL = {
     "5m": "۱ ساعت", "15m": "۲ ساعت", "30m": "۳ ساعت",
     "1h": "۱۲ ساعت", "4h": "۲۴ ساعت", "1d": "۷ روز",
 }
-NETFLOW_WEIGHT = {"5m": 0, "15m": 0, "30m": 0, "1h": 1, "4h": 2, "1d": 3}
-
-TEXT_TO_TF = {
-    "۵ دقیقه": "5m", "۱۵ دقیقه": "15m", "۳۰ دقیقه": "30m",
-    "۱ ساعته": "1h", "۴ ساعته": "4h", "روزانه": "1d",
-    "📊 همه تایم‌فریم‌ها": "all",
-    "ℹ️ راهنما": "help",
-}
 
 # ==========================================================
-# ۲. کیبورد و دریافت داده
+# ۲. توابع دریافت داده
 # ==========================================================
-def main_kb():
-    return ReplyKeyboardMarkup(
-        [
-            ["۵ دقیقه", "۱۵ دقیقه"],
-            ["۳۰ دقیقه", "۱ ساعته"],
-            ["۴ ساعته", "روزانه"],
-            ["📊 همه تایم‌فریم‌ها", "ℹ️ راهنما"],
-        ],
-        resize_keyboard=True,
-    )
-
-def fetch_klines(tf_key):
+def fetch_market(days):
     try:
-        bar = OKX_BARS.get(tf_key, "1H")
-        r = requests.get(OKX_INDEX_URL, params={
-            "instId": "BTC-USDT", "bar": bar, "limit": 100
-        }, timeout=10)
+        r = requests.get(CG_MARKET, params={"vs_currency": "usd", "days": days}, timeout=20)
         r.raise_for_status()
-        data = r.json()
-        
-        if data.get("code") != "0":
-            print(f"❌ OKX Index error ({tf_key}): {data.get('msg')}")
-            return None
-            
-        # داده‌های OKX از جدید به قدیم هستن، باید برعکس بشن
-        return list(reversed(data["data"]))
+        d = r.json()
+        return [p[1] for p in d["prices"]], [v[1] for v in d["total_volumes"]]
     except Exception as e:
-        print(f"❌ OKX Index exception ({tf_key}): {e}")
-        return None
+        print(f"❌ CoinGecko error (days={days}): {e}")
+        return None, None
 
 def get_netflow():
     if not KOTE_API_KEY: return None
@@ -106,6 +66,16 @@ def get_netflow():
         print(f"❌ netflow: {e}")
     return None
 
+# ==========================================================
+# ۳. تحلیل
+# ==========================================================
+def aggregate(seq, factor, mode="mean"):
+    if factor <= 1 or not seq: return seq
+    n = len(seq) // factor * factor
+    t = seq[:n]
+    fn = np.mean if mode == "mean" else np.sum
+    return [float(fn(t[i:i + factor])) for i in range(0, n, factor)]
+
 def compute_rsi(closes, period=14):
     if len(closes) < period + 1: return 50.0
     arr = np.array(closes, dtype=float)
@@ -116,16 +86,9 @@ def compute_rsi(closes, period=14):
     if al == 0: return 100.0
     return 100 - 100 / (1 + ag / al)
 
-# ==========================================================
-# ۳. تحلیل
-# ==========================================================
-def analyze(klines, netflow=None, tf_key=None):
-    if not klines or len(klines) < 20: return None
-    
-    # ایندکس‌های OKX: 0:ts, 1:open, 2:high, 3:low, 4:close, 5:vol
-    closes = [float(k[4]) for k in klines]
-    volumes = [float(k[5]) for k in klines]
-    
+def analyze(prices, volumes, netflow=None, tf_key=None):
+    if not prices or len(prices) < 20: return None
+    closes = prices
     rsi = compute_rsi(closes)
     sma_20 = float(np.mean(closes[-20:]))
     is_uptrend = closes[-1] > sma_20
@@ -142,17 +105,13 @@ def analyze(klines, netflow=None, tf_key=None):
     signals = []
 
     if rsi > 80 and is_uptrend:
-        bear += 3
-        signals.append(f"🚨 RSI={rsi:.0f} | بازار داغ! نهنگ‌ها احتمالاً در حال توزیع (فروش) هستند.")
+        bear += 3; signals.append(f"🚨 RSI={rsi:.0f} | بازار داغ! نهنگ‌ها احتمالاً در حال توزیع (فروش) هستند.")
     elif rsi > 70:
-        bear += 1
-        signals.append(f"⚠️ RSI={rsi:.0f} | نزدیک اشباع خرید.")
+        bear += 1; signals.append(f"⚠️ RSI={rsi:.0f} | نزدیک اشباع خرید.")
     elif rsi < 30 and not is_uptrend:
-        bull += 3
-        signals.append(f"🟢 RSI={rsi:.0f} | بازار ترسیده! نهنگ‌ها در حال انباشت (خرید) هستند.")
+        bull += 3; signals.append(f"🟢 RSI={rsi:.0f} | بازار ترسیده! نهنگ‌ها در حال انباشت (خرید) هستند.")
     elif rsi < 40:
-        bull += 1
-        signals.append(f"🟢 RSI={rsi:.0f} | نزدیک اشباع فروش.")
+        bull += 1; signals.append(f"🟢 RSI={rsi:.0f} | نزدیک اشباع فروش.")
 
     if spikes >= 2 and recent_change > 1.0:
         bear += 2; signals.append("🔴 حجم بالا در رشد قیمت → احتمال تخلیه توسط نهنگ‌ها")
@@ -174,132 +133,81 @@ def analyze(klines, netflow=None, tf_key=None):
     elif diff >= -2: verdict = "🔴 توزیع ملایم"
     else: verdict = "🚨🚨 توزیع شدید (خطر ریزش)"
 
-    return {
-        "price": closes[-1], "change": period_change, "recent_change": recent_change,
-        "rsi": rsi, "spikes": spikes, "verdict": verdict, "signals": signals,
-        "bull": bull, "bear": bear,
-    }
+    return {"price": closes[-1], "rsi": rsi, "recent_change": recent_change, "verdict": verdict, "bull": bull, "bear": bear}
 
 # ==========================================================
-# ۴. گزارش‌ها
+# ۴. ساخت گزارش
 # ==========================================================
-def report_one(label, a, netflow=None, tf_key=None):
-    recent_lbl = RECENT_LABEL.get(tf_key, "اخیر")
-    L = [
-        f"🐋 <b>تحلیل {label}</b>", f"⏰ {datetime.now().strftime('%H:%M:%S')}",
-        "─" * 28, f"💰 قیمت: <b>${a['price']:,.0f}</b>",
-        f"📊 تغییر {recent_lbl}: <b>{a['recent_change']:+.2f}%</b>",
-        f"📊 تغییر کل دوره: {a['change']:+.2f}%",
-        f"📉 RSI: <b>{a['rsi']:.1f}</b>", f"🐋 کندل‌های پرحجم: <b>{a['spikes']}</b>",
-    ]
-    if netflow is not None:
-        e = "🟢" if netflow < 0 else "🔴"
-        L.append(f"📥 Netflow روزانه: <b>{netflow:,.0f} BTC</b> {e}")
-    L += ["─" * 28, f"<b>حکم: {a['verdict']}</b>", f"<i>آرا: 🟢 {a['bull']} | 🔴 {a['bear']}</i>"]
-    if a["signals"]:
-        L.append("\n<b>سیگنال‌ها:</b>")
-        for s in a["signals"]: L.append(f"  • {s}")
-    return "\n".join(L)
+def build_report():
+    nf = get_netflow()
+    results = {}
 
-def report_all(results, netflow=None):
-    L = ["🐋 <b>تحلیل همه تایم‌فریم‌ها</b>", f"⏰ {datetime.now().strftime('%H:%M:%S')}", "─" * 28]
-    if netflow is not None:
-        e = "🟢" if netflow < 0 else "🔴"
-        L += [f"📥 Netflow روزانه: <b>{netflow:,.0f} BTC</b> {e}", "─" * 28]
-    for k, label in TIMEFRAMES.items():
+    # ۱. دیتای کوتاه‌مدت (5m, 15m, 30m) از days=1
+    p, v = fetch_market(1)
+    if p:
+        for k, f in [("5m", 1), ("15m", 3), ("30m", 6)]:
+            a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
+            if a: results[k] = a
+    time.sleep(2)
+
+    # ۲. دیتای میان‌مدت (1h, 4h) از days=7
+    p, v = fetch_market(7)
+    if p:
+        for k, f in [("1h", 1), ("4h", 4)]:
+            a = analyze(aggregate(p, f, "mean"), aggregate(v, f, "sum"), nf, k)
+            if a: results[k] = a
+    time.sleep(2)
+
+    # ۳. دیتای بلندمدت (1d) از days=90
+    p, v = fetch_market(90)
+    if p:
+        a = analyze(p, v, nf, "1d")
+        if a: results["1d"] = a
+
+    # ساخت متن
+    L = ["🐋 <b>گزارش تحلیل نهنگ‌های بیت‌کوین</b>", f"⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", "─" * 28]
+    if nf is not None:
+        e = "🟢" if nf < 0 else "🔴"
+        L += [f"📥 Netflow روزانه: <b>{nf:,.0f} BTC</b> {e}", "─" * 28]
+    
+    for k, (label, _, _) in TIMEFRAMES.items():
         if k in results:
             r = results[k]
             L.append(f"<b>{label}:</b> {r['verdict']} | RSI={r['rsi']:.0f} | {RECENT_LABEL[k]} {r['recent_change']:+.1f}%")
-    if not results:
-        L.append("❌ داده‌ای دریافت نشد")
-        return "\n".join(L)
-    
-    tb = sum(r["bull"] for r in results.values())
-    te = sum(r["bear"] for r in results.values())
-    d = tb - te
-    if d >= 5: overall = "🟢🟢 انباشت قوی"
-    elif d >= 2: overall = "🟢 انباشت ملایم"
-    elif d >= -1: overall = "⚪ خنثی"
-    elif d >= -4: overall = "🔴 توزیع ملایم"
-    else: overall = "🔴🔴 توزیع قوی"
-    L += ["─" * 28, f"<b>حکم کلی: {overall}</b>", f"<i>مجموع آرا: 🟢 {tb} | 🔴 {te}</i>"]
+
+    if results:
+        tb = sum(r["bull"] for r in results.values())
+        te = sum(r["bear"] for r in results.values())
+        d = tb - te
+        if d >= 5: overall = "🟢🟢 انباشت قوی"
+        elif d >= 2: overall = "🟢 انباشت ملایم"
+        elif d >= -1: overall = "⚪ خنثی"
+        elif d >= -4: overall = "🔴 توزیع ملایم"
+        else: overall = "🔴🔴 توزیع قوی"
+        L += ["─" * 28, f"<b>حکم کلی: {overall}</b>", f"<i>مجموع آرا: 🟢 {tb} | 🔴 {te}</i>"]
+    else:
+        L.append("❌ داده‌ای دریافت نشد.")
+
     return "\n".join(L)
 
 # ==========================================================
-# ۵. اجرای تحلیل
+# ۵. ارسال به تلگرام و اجرا
 # ==========================================================
-async def run_one(update, key):
-    loading = await update.message.reply_text(f"⏳ در حال تحلیل {TIMEFRAMES[key]}...")
-    try:
-        klines = fetch_klines(key)
-        if not klines:
-            await loading.edit_text("❌ خطا در دریافت داده از OKX")
-            return
-        nf = get_netflow()
-        a = analyze(klines, netflow=nf, tf_key=key)
-        if not a:
-            await loading.edit_text("❌ داده کافی نیست")
-            return
-        await loading.edit_text(report_one(TIMEFRAMES[key], a, nf, tf_key=key), parse_mode="HTML")
-    except Exception as e:
-        print(f"❌ run_one: {e}")
-        await loading.edit_text("❌ خطای داخلی ربات")
-
-async def run_all(update):
-    loading = await update.message.reply_text("⏳ تحلیل همه تایم‌فریم‌ها...")
-    try:
-        nf = get_netflow()
-        results = {}
-        for k in TIMEFRAMES.keys():
-            klines = fetch_klines(k)
-            if klines:
-                a = analyze(klines, nf, k)
-                if a: results[k] = a
-            time.sleep(0.5) # جلوگیری از بلاک شدن
-        await loading.edit_text(report_all(results, nf), parse_mode="HTML")
-    except Exception as e:
-        print(f"❌ run_all: {e}")
-
-# ==========================================================
-# ۶. هندلرها
-# ==========================================================
-async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🐋 <b>ربات تحلیل نهنگ‌ها</b>\n\nیک تایم‌فریم انتخاب کن:", reply_markup=main_kb(), parse_mode="HTML")
-
-async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    key = TEXT_TO_TF.get(update.message.text.strip())
-    if not key:
-        await update.message.reply_text("❓ از دکمه‌های پایین استفاده کن.", reply_markup=main_kb())
+def send_telegram(text):
+    if not BOT_TOKEN or not CHAT_ID:
+        print("❌ توکن یا Chat ID تنظیم نشده.")
         return
-    if key == "help":
-        await update.message.reply_text("ℹ️ دکمه‌ها را بزنید تا تحلیل انجام شود.", reply_markup=main_kb())
-    elif key == "all":
-        await run_all(update)
-    elif key in TIMEFRAMES:
-        await run_one(update, key)
-
-# ==========================================================
-# ۷. اجرای Webhook
-# ==========================================================
-def main():
-    if not BOT_TOKEN: return
-    PORT = int(os.environ.get("PORT", 8080))
-    print(f"🚀 راه‌اندازی Webhook روی پورت {PORT}...")
-
-    # پاک کردن وب‌هوک قبلی
-    requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/deleteWebhook?drop_pending_updates=true")
-
-    app = Application.builder().token(BOT_TOKEN).build()
-    app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-
-    app.run_webhook(
-        listen="0.0.0.0",
-        port=PORT,
-        url_path=BOT_TOKEN,
-        webhook_url=f"{RENDER_URL}/{BOT_TOKEN}",
-        drop_pending_updates=True
-    )
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    try:
+        r = requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
+        if r.status_code == 200:
+            print("✅ گزارش با موفقیت ارسال شد.")
+        else:
+            print(f"❌ خطای تلگرام: {r.text}")
+    except Exception as e:
+        print(f"❌ خطا در ارسال: {e}")
 
 if __name__ == "__main__":
-    main()
+    print("⏳ در حال دریافت داده و تحلیل...")
+    report = build_report()
+    send_telegram(report)
