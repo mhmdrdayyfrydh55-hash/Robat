@@ -1,0 +1,58 @@
+import os
+import requests
+from telegram import Update, ReplyKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+GITHUB_REPO = "mhmdrdayyfrydh55-hash/Robat" # نام کاربری و ریپوی خودت
+WORKFLOW_ID = "main.yml" # اسم فایل ورک‌فلو
+
+def main_kb():
+    return ReplyKeyboardMarkup([["🚀 اجرای تحلیل"]], resize_keyboard=True)
+
+async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "🐋 <b>کنترل پنل ربات</b>\n\nبرای دریافت تحلیل جدید از CoinGecko، دکمه زیر را بزنید:", 
+        reply_markup=main_kb(), 
+        parse_mode="HTML"
+    )
+
+async def trigger_github(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if text != "🚀 اجرای تحلیل":
+        return
+
+    msg = await update.message.reply_text("⏳ در حال ارسال دستور به گیت‌هاب...")
+    
+    # ارسال درخواست به API گیت‌هاب برای روشن کردن ورک‌فلو
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/{WORKFLOW_ID}/dispatches"
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json"
+    }
+    data = {"ref": "main"}
+    
+    try:
+        r = requests.post(url, headers=headers, json=data, timeout=10)
+        if r.status_code == 204:
+            await msg.edit_text("✅ دستور با موفقیت به گیت‌هاب ارسال شد!\n\n(اگر پیامی نیامد، صبر کنید تا رندر از حالت خواب بیدار شود و مجدد امتحان کنید).")
+        else:
+            await msg.edit_text(f"❌ خطا در گیت‌هاب: {r.status_code}\nمطمئن شوید توکن دسترسی (workflow) دارد.")
+    except Exception as e:
+        await msg.edit_text(f"❌ خطا در ارتباط با گیت‌هاب:\n{e}")
+
+def main():
+    if not BOT_TOKEN:
+        return
+    app = Application.builder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, trigger_github))
+    print("🚀 کنترل پنل روشن شد...")
+    app.run_polling()
+
+if __name__ == "__main__":
+    main()
