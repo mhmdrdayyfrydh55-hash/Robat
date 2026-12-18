@@ -11,76 +11,80 @@ except ImportError:
     pass
 
 # ==========================================
-# SETTINGS
+# CONFIG
 # ==========================================
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
-KOTE_API_KEY = os.getenv("KOTE_API_KEY", "")
+CG_KEY = os.getenv("COINGECKO_DEMO_API_KEY", "")
+KOTE_KEY = os.getenv("KOTE_API_KEY", "")
 
-BASE_URL = "https://data-api.binance.vision"
 SYMBOL = "BTCUSDT"
+BINANCE = "https://data-api.binance.vision"
+COINGECKO = "https://api.coingecko.com/api/v3"
 
 TIMEFRAMES = {
-    "5m":  ("۵ دقیقه", "۱ ساعت", 12),
-    "15m": ("۱۵ دقیقه", "۲ ساعت", 8),
-    "30m": ("۳۰ دقیقه", "۳ ساعت", 6),
-    "1h":  ("۱ ساعته", "۱۲ ساعت", 12),
-    "4h":  ("۴ ساعته", "۲۴ ساعت", 6),
-    "1d":  ("روزانه", "۷ روز", 7),
+    "5m": "۵ دقیقه",
+    "15m": "۱۵ دقیقه",
+    "30m": "۳۰ دقیقه",
+    "1h": "۱ ساعته",
+    "4h": "۴ ساعته",
+    "1d": "روزانه"
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "BTC-Whale-Analyzer/2.0"})
+session.headers.update({"User-Agent": "BTC-Whale-Analyzer/4.0"})
 
 
 # ==========================================
-# DATA
+# HTTP
 # ==========================================
 
-def fetch_klines(interval, limit=250):
-    url = f"{BASE_URL}/api/v3/klines"
+def get_json(url, params=None, headers=None):
+    response = session.get(
+        url, params=params, headers=headers, timeout=25
+    )
+    response.raise_for_status()
+    return response.json()
 
-    try:
-        r = session.get(
-            url,
-            params={
-                "symbol": SYMBOL,
-                "interval": interval,
-                "limit": limit
-            },
-            timeout=20
-        )
-        r.raise_for_status()
-        raw = r.json()
 
-        now_ms = int(time.time() * 1000)
-        candles = []
+# ==========================================
+# BINANCE REAL CANDLES
+# ==========================================
 
-        for x in raw:
-            # فقط کندل بسته شده
-            if int(x[6]) >= now_ms:
-                continue
+def get_klines(interval):
+    data = get_json(
+        BINANCE + "/api/v3/klines",
+        {
+            "symbol": SYMBOL,
+            "interval": interval,
+            "limit": 250
+        }
+    )
 
-            candles.append({
-                "open": float(x[1]),
-                "high": float(x[2]),
-                "low": float(x[3]),
-                "close": float(x[4]),
-                "volume": float(x[5]),
-                "trades": int(x[8]),
-                "buy_volume": float(x[9]),
-                "time": int(x[0])
-            })
+    now = int(time.time() * 1000)
+    candles = []
 
-        if len(candles) < 60:
-            raise ValueError("Not enough closed candles")
+    for x in data:
+        if int(x[6]) >= now:
+            continue
 
-        return candles
+        candles.append({
+            "time": int(x[0]),
+            "open": float(x[1]),
+            "high": float(x[2]),
+            "low": float(x[3]),
+            "close": float(x[4]),
+            "volume": float(x[5]),
+            "trades": int(x[8]),
+            "buy_volume": float(x[9]),
+            "quote_volume": float(x[7])
+        })
 
-    except Exception as e:
-        print(f"Data error {interval}: {e}")
-        return None
+    if len(candles) < 205:
+        raise ValueError(f"کندل کافی نیست: {interval}")
+
+    return candles
 
 
 # ==========================================
@@ -91,21 +95,21 @@ def ema(values, period):
     if len(values) < period:
         return None
 
+    value = sum(values[:period]) / period
     alpha = 2 / (period + 1)
-    result = sum(values[:period]) / period
 
-    for value in values[period:]:
-        result = value * alpha + result * (1 - alpha)
+    for x in values[period:]:
+        value = x * alpha + value * (1 - alpha)
 
-    return result
+    return value
 
 
 def rsi(values, period=14):
     if len(values) < period + 1:
-        return 50.0
+        return None
 
     changes = [
-        values[i] - values[i - 1]
+        values[i] - values[i-1]
         for i in range(1, len(values))
     ]
 
@@ -125,38 +129,22 @@ def rsi(values, period=14):
         ) / period
 
     if avg_loss == 0:
-        return 100.0 if avg_gain else 50.0
+        return 100 if avg_gain else 50
 
-    rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
+    return 100 - 100 / (1 + avg_gain / avg_loss)
 
 
 def macd(values):
-    if len(values) < 35:
-        return 0, 0, 0
+    if len(values) < 60:
+        return None, None, None
 
-    fast = ema(values[-100:], 12)
-    slow = ema(values[-100:], 26)
+    line = []
 
-    if fast is None or slow is None:
-        return 0, 0, 0
-
-    # محاسبه سری MACD برای سیگنال
-    fast_series = []
-    slow_series = []
-
-    for i in range(26, len(values) + 1):
+    for i in range(35, len(values) + 1):
         segment = values[:i]
-        fast_series.append(ema(segment[-100:], 12))
-        slow_series.append(ema(segment[-100:], 26))
-
-    line = [
-        a - b for a, b in zip(fast_series, slow_series)
-        if a is not None and b is not None
-    ]
-
-    if len(line) < 9:
-        return fast - slow, 0, 0
+        fast = ema(segment, 12)
+        slow = ema(segment, 26)
+        line.append(fast - slow)
 
     signal = ema(line, 9)
     current = line[-1]
@@ -164,39 +152,35 @@ def macd(values):
     return current, signal, current - signal
 
 
-def atr(candles, period=14):
-    if len(candles) < period + 1:
-        return 0
-
+def calculate_atr(candles, period=14):
     trs = []
 
     for i in range(1, len(candles)):
         c = candles[i]
-        prev = candles[i - 1]["close"]
+        prev = candles[i-1]["close"]
 
-        tr = max(
+        trs.append(max(
             c["high"] - c["low"],
             abs(c["high"] - prev),
             abs(c["low"] - prev)
-        )
-        trs.append(tr)
+        ))
+
+    if len(trs) < period:
+        return None
 
     value = sum(trs[:period]) / period
 
     for tr in trs[period:]:
-        value = (value * (period - 1) + tr) / period
+        value = (value * (period-1) + tr) / period
 
     return value
 
 
 # ==========================================
-# ANALYSIS
+# TECHNICAL ANALYSIS
 # ==========================================
 
-def analyze(candles, tf):
-    if not candles:
-        return None
-
+def analyze(candles):
     closes = [c["close"] for c in candles]
     volumes = [c["volume"] for c in candles]
 
@@ -208,11 +192,7 @@ def analyze(candles, tf):
 
     rv = rsi(closes)
     m_line, m_signal, m_hist = macd(closes)
-    av = atr(candles)
-
-    recent_count = TIMEFRAMES[tf][2]
-    old_price = closes[-recent_count - 1]
-    change = (price / old_price - 1) * 100
+    av = calculate_atr(candles)
 
     avg_volume = sum(volumes[-21:-1]) / 20
     volume_ratio = (
@@ -220,11 +200,9 @@ def analyze(candles, tf):
     )
 
     candle = candles[-1]
-    buy_volume = candle["buy_volume"]
-    sell_volume = max(candle["volume"] - buy_volume, 0)
 
     buy_ratio = (
-        buy_volume / candle["volume"]
+        candle["buy_volume"] / candle["volume"]
         if candle["volume"] else 0.5
     )
 
@@ -249,73 +227,66 @@ def analyze(candles, tf):
 
     # RSI
     if rv < 30:
-        bull += 1
-        signals.append("RSI در اشباع فروش")
+        signals.append("اشباع فروش RSI")
     elif rv > 70:
-        bear += 1
-        signals.append("RSI در اشباع خرید")
+        signals.append("اشباع خرید RSI")
 
     # MACD
-    if m_hist > 0 and m_line > m_signal:
+    if m_hist > 0:
         bull += 2
-        signals.append("مومنتوم MACD مثبت")
-    elif m_hist < 0 and m_line < m_signal:
+        signals.append("مومنتوم مثبت MACD")
+    else:
         bear += 2
-        signals.append("مومنتوم MACD منفی")
+        signals.append("مومنتوم منفی MACD")
 
-    # Volume
+    # Volume and aggressive orders
     if volume_ratio >= 2:
-        if buy_ratio > 0.55:
+        if buy_ratio >= 0.60:
             bull += 2
             signals.append("حجم غیرعادی با غلبه خرید تهاجمی")
-        elif buy_ratio < 0.45:
+        elif buy_ratio <= 0.40:
             bear += 2
             signals.append("حجم غیرعادی با غلبه فروش تهاجمی")
         else:
-            signals.append("حجم غیرعادی بدون برتری مشخص")
+            signals.append("حجم غیرعادی بدون برتری روشن")
 
-    # Taker buy/sell
-    if buy_ratio > 0.60:
+    if buy_ratio >= 0.58:
         bull += 1
         signals.append("فشار خرید بیشتر")
-    elif buy_ratio < 0.40:
+    elif buy_ratio <= 0.42:
         bear += 1
         signals.append("فشار فروش بیشتر")
 
-    # Recent price action
+    # Price change
+    change = (
+        (closes[-1] / closes[-13] - 1) * 100
+    )
+
     if change > 1:
         bull += 1
-        signals.append("حرکت مثبت قیمت")
     elif change < -1:
         bear += 1
-        signals.append("حرکت منفی قیمت")
 
     # Support / Resistance
     recent = candles[-50:]
     support = min(c["low"] for c in recent)
     resistance = max(c["high"] for c in recent)
 
-    # Verdict
     diff = bull - bear
 
     if diff >= 6:
         verdict = "🟢 صعودی قوی"
     elif diff >= 3:
-        verdict = "🟢 صعودی"
-    elif diff >= 1:
         verdict = "🟢 تمایل صعودی"
     elif diff <= -6:
         verdict = "🔴 نزولی قوی"
     elif diff <= -3:
-        verdict = "🔴 نزولی"
-    elif diff <= -1:
         verdict = "🔴 تمایل نزولی"
     else:
         verdict = "⚪ خنثی"
 
     return {
         "price": price,
-        "change": change,
         "rsi": rv,
         "ema20": e20,
         "ema50": e50,
@@ -324,6 +295,7 @@ def analyze(candles, tf):
         "atr": av,
         "volume_ratio": volume_ratio,
         "buy_ratio": buy_ratio,
+        "change": change,
         "support": support,
         "resistance": resistance,
         "bull": bull,
@@ -334,19 +306,118 @@ def analyze(candles, tf):
 
 
 # ==========================================
+# LARGE TRADES
+# ==========================================
+
+def analyze_large_trades():
+    trades = get_json(
+        BINANCE + "/api/v3/aggTrades",
+        {"symbol": SYMBOL, "limit": 1000}
+    )
+
+    buy_usd = 0
+    sell_usd = 0
+    large_buy = 0
+    large_sell = 0
+    largest = 0
+
+    # Threshold: 100,000 USDT per aggregated trade
+    threshold = 100_000
+
+    for trade in trades:
+        price = float(trade["p"])
+        qty = float(trade["q"])
+        value = price * qty
+
+        # m=True means buyer was maker:
+        # aggressive taker was the seller.
+        if trade["m"]:
+            sell_usd += value
+            if value >= threshold:
+                large_sell += value
+        else:
+            buy_usd += value
+            if value >= threshold:
+                large_buy += value
+
+        largest = max(largest, value)
+
+    return {
+        "buy": buy_usd,
+        "sell": sell_usd,
+        "large_buy": large_buy,
+        "large_sell": large_sell,
+        "largest": largest,
+        "count": len(trades)
+    }
+
+
+# ==========================================
+# COINGECKO MARKET CONTEXT
+# ==========================================
+
+def coingecko_data():
+    if not CG_KEY:
+        raise ValueError("کلید CoinGecko تنظیم نشده")
+
+    headers = {"x-cg-demo-api-key": CG_KEY}
+
+    market = get_json(
+        COINGECKO + "/coins/markets",
+        {
+            "vs_currency": "usd",
+            "ids": "bitcoin",
+            "price_change_percentage": "24h,7d"
+        },
+        headers
+    )[0]
+
+    tickers = get_json(
+        COINGECKO + "/coins/bitcoin/tickers",
+        {"order": "volume_desc", "page": 1},
+        headers
+    ).get("tickers", [])
+
+    exchange_volumes = {}
+
+    for ticker in tickers:
+        name = (ticker.get("market") or {}).get(
+            "name", "Unknown"
+        )
+
+        converted = ticker.get("converted_volume") or {}
+        volume = converted.get("usd")
+
+        if volume is None:
+            continue
+
+        exchange_volumes[name] = (
+            exchange_volumes.get(name, 0) + float(volume)
+        )
+
+    ranked = sorted(
+        exchange_volumes.items(),
+        key=lambda x: x[1],
+        reverse=True
+    )[:5]
+
+    return market, ranked
+
+
+# ==========================================
 # OPTIONAL NETFLOW
 # ==========================================
 
 def get_netflow():
-    if not KOTE_API_KEY:
+    if not KOTE_KEY:
         return None
 
     try:
         from kotecharts import KoteCharts
 
-        raw = KoteCharts(
-            api_key=KOTE_API_KEY
-        ).latest("exchange-netflow")
+        raw = KoteCharts(api_key=KOTE_KEY).latest(
+            "exchange-netflow"
+        )
 
         if isinstance(raw, (int, float)):
             return float(raw)
@@ -369,102 +440,111 @@ def get_netflow():
 def build_report():
     results = {}
 
-    for tf, (label, recent_label, _) in TIMEFRAMES.items():
-        candles = fetch_klines(tf)
-
-        if candles:
-            result = analyze(candles, tf)
-            if result:
-                results[tf] = result
-
+    for tf, label in TIMEFRAMES.items():
+        candles = get_klines(tf)
+        results[tf] = analyze(candles)
         time.sleep(0.25)
 
-    if not results:
-        return "❌ دریافت اطلاعات بازار ناموفق بود."
+    market, exchanges = coingecko_data()
+    whale = analyze_large_trades()
+    netflow = get_netflow()
+
+    total_bull = sum(r["bull"] for r in results.values())
+    total_bear = sum(r["bear"] for r in results.values())
+
+    diff = total_bull - total_bear
+
+    if diff >= 10:
+        overall = "🟢 صعودی قوی"
+    elif diff >= 4:
+        overall = "🟢 متمایل به صعود"
+    elif diff <= -10:
+        overall = "🔴 نزولی قوی"
+    elif diff <= -4:
+        overall = "🔴 متمایل به نزول"
+    else:
+        overall = "⚪ خنثی / چندگانه"
 
     lines = [
-        "🐋 <b>BTC WHALE ANALYZER V2</b>",
-        f"⏰ {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        "🐋 <b>BTC WHALE ANALYZER V4</b>",
+        datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "━━━━━━━━━━━━━━━━━━",
-        f"💰 قیمت BTC: <b>${results.get('5m', next(iter(results.values())))['price']:,.2f}</b>",
+        f"💰 Binance BTC: ${results['5m']['price']:,.2f}",
+        f"🌐 CoinGecko BTC: ${market['current_price']:,.2f}",
+        f"📊 اختلاف دو منبع: "
+        f"{(market['current_price']/results['5m']['price']-1)*100:+.3f}%",
+        f"تغییر ۲۴ ساعت CoinGecko: "
+        f"{market.get('price_change_percentage_24h') or 0:+.2f}%",
+        f"حجم کل ۲۴ ساعت: ${market['total_volume']:,.0f}",
         ""
     ]
 
-    total_bull = 0
-    total_bear = 0
-
-    for tf, (label, recent_label, _) in TIMEFRAMES.items():
-        if tf not in results:
-            lines.append(f"⚠️ {label}: داده موجود نیست")
-            continue
-
+    for tf, label in TIMEFRAMES.items():
         r = results[tf]
-        total_bull += r["bull"]
-        total_bear += r["bear"]
 
         lines.extend([
             f"━━ <b>{label}</b> ━━",
-            f"نتیجه: {r['verdict']}",
+            f"جهت: {r['verdict']}",
             f"RSI: {r['rsi']:.1f}",
-            f"تغییر {recent_label}: {r['change']:+.2f}%",
+            f"تغییر اخیر: {r['change']:+.2f}%",
             f"EMA20: {r['ema20']:,.2f}",
             f"EMA50: {r['ema50']:,.2f}",
             f"EMA200: {r['ema200']:,.2f}",
-            f"MACD Histogram: {r['macd']:.2f}",
+            f"MACD: {r['macd']:.2f}",
             f"ATR: {r['atr']:.2f}",
             f"نسبت حجم: {r['volume_ratio']:.2f}x",
-            f"فشار خرید: {r['buy_ratio']*100:.1f}%",
+            f"خرید تهاجمی: {r['buy_ratio']*100:.1f}%",
             f"حمایت: ${r['support']:,.2f}",
             f"مقاومت: ${r['resistance']:,.2f}",
             "نشانه‌ها:"
         ])
 
         for signal in r["signals"]:
-            lines.append(f"• {signal}")
+            lines.append("• " + signal)
 
         lines.append("")
 
-    # Overall
-    diff = total_bull - total_bear
-
-    if diff >= 8:
-        overall = "🟢🟢 تمایل صعودی قوی"
-    elif diff >= 3:
-        overall = "🟢 تمایل صعودی"
-    elif diff <= -8:
-        overall = "🔴🔴 تمایل نزولی قوی"
-    elif diff <= -3:
-        overall = "🔴 تمایل نزولی"
-    else:
-        overall = "⚪ بازار ترکیبی / خنثی"
-
     lines.extend([
         "━━━━━━━━━━━━━━━━━━",
-        "<b>📊 جمع‌بندی چندتایم‌فریمی</b>",
-        f"نتیجه: {overall}",
-        f"امتیاز صعودی: {total_bull}",
-        f"امتیاز نزولی: {total_bear}",
-        ""
+        "🐋 <b>تحلیل معاملات بزرگ Binance</b>",
+        f"تعداد معاملات بررسی‌شده: {whale['count']}",
+        f"خرید تهاجمی: ${whale['buy']:,.0f}",
+        f"فروش تهاجمی: ${whale['sell']:,.0f}",
+        f"خریدهای بزرگ بالای 100K: ${whale['large_buy']:,.0f}",
+        f"فروش‌های بزرگ بالای 100K: ${whale['large_sell']:,.0f}",
+        f"بزرگ‌ترین معامله تجمیعی: ${whale['largest']:,.0f}",
+        "⚠️ معامله بزرگ به‌تنهایی هویت نهنگ را ثابت نمی‌کند.",
+        "",
+        "🏦 <b>حجم صرافی‌ها از CoinGecko</b>"
     ])
 
-    # Netflow is reported separately.
-    nf = get_netflow()
-
-    if nf is not None:
-        direction = "خروج از صرافی‌ها" if nf < 0 else "ورود به صرافی‌ها"
-        lines.extend([
-            "🐋 <b>جریان سرمایه صرافی‌ها</b>",
-            f"Netflow: {nf:,.2f} BTC",
-            f"جهت: {direction}",
-            "⚠️ این داده به‌تنهایی اثبات خرید یا فروش نهنگ‌ها نیست."
-        ])
-    else:
-        lines.append("🐋 Netflow: اطلاعات در دسترس نیست.")
+    for name, volume in exchanges:
+        lines.append(f"• {name}: ${volume:,.0f}")
 
     lines.extend([
         "",
-        "⚠️ این گزارش تحلیل تکنیکال است، نه تضمین جهت قیمت.",
-        "حجم خرید تهاجمی معادل شناسایی قطعی نهنگ نیست."
+        "📥 <b>Netflow</b>"
+    ])
+
+    if netflow is None:
+        lines.append("اطلاعات Netflow در دسترس نیست.")
+    else:
+        lines.append(
+            f"آخرین مقدار ارائه‌شده: {netflow:,.2f} BTC"
+        )
+        lines.append(
+            "این مقدار به‌تنهایی اثبات خرید یا فروش نیست."
+        )
+
+    lines.extend([
+        "",
+        "━━━━━━━━━━━━━━━━━━",
+        "🧠 <b>جمع‌بندی چندتایم‌فریمی</b>",
+        f"نتیجه: {overall}",
+        f"امتیاز صعودی: {total_bull}",
+        f"امتیاز نزولی: {total_bear}",
+        "",
+        "⚠️ این گزارش ابزار کمکی تحلیل است، نه تضمین قیمت."
     ])
 
     return "\n".join(lines)
@@ -476,18 +556,15 @@ def build_report():
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_ID:
-        print("❌ TELEGRAM_BOT_TOKEN یا TELEGRAM_CHAT_ID تنظیم نشده.")
-        print(message)
-        return
+        raise ValueError("تنظیمات تلگرام ناقص است")
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
-    # Telegram message limit
     chunks = []
     current = ""
 
     for line in message.split("\n"):
-        if len(current) + len(line) + 1 > 3900:
+        if len(current) + len(line) > 3800:
             chunks.append(current)
             current = ""
 
@@ -497,38 +574,35 @@ def send_telegram(message):
         chunks.append(current)
 
     for chunk in chunks:
-        try:
-            r = session.post(
-                url,
-                json={
-                    "chat_id": CHAT_ID,
-                    "text": chunk,
-                    "parse_mode": "HTML"
-                },
-                timeout=20
-            )
+        response = session.post(
+            url,
+            json={
+                "chat_id": CHAT_ID,
+                "text": chunk,
+                "parse_mode": "HTML"
+            },
+            timeout=20
+        )
 
-            r.raise_for_status()
+        response.raise_for_status()
 
-            if not r.json().get("ok"):
-                print("Telegram rejected message:", r.text)
+        if not response.json().get("ok"):
+            raise RuntimeError("Telegram send failed")
 
-        except Exception as e:
-            print("Telegram error:", e)
-            return
+    print("Report sent successfully")
 
-    print("✅ Report sent.")
-
-
-# ==========================================
-# MAIN
-# ==========================================
 
 if __name__ == "__main__":
-    print("Starting BTC Whale Analyzer V2...")
+    try:
+        report = build_report()
+        print(report)
+        send_telegram(report)
 
-    report = build_report()
-
-    print(report)
-
-    send_telegram(report)
+    except Exception as error:
+        print("ERROR:", error)
+        try:
+            send_telegram(
+                "❌ خطای ربات:\n" + str(error)[:1000]
+            )
+        except Exception:
+            pass
