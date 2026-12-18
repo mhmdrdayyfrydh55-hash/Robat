@@ -1,10 +1,10 @@
+
 name: 🐋 Whale Analyzer Auto-Report
 
 on:
   schedule:
-    # دقیقه‌های 0، 16، 32 و 48 هر ساعت (تقریباً هر ۱۶ دقیقه یک بار)
     - cron: '0,16,32,48 * * * *'
-  workflow_dispatch: # این گزینه به تو اجازه میده دستی هم رانش کنی
+  workflow_dispatch:
 
 concurrency:
   group: whale-report
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   analyze-and-send:
     runs-on: ubuntu-latest
-    timeout-minutes: 5 # اگر بیشتر طول کشید، خودش کنسل میشه تا دقیقه‌هایت هدر نره
+    timeout-minutes: 5
 
     steps:
       - name: 📥 Checkout repository
@@ -35,4 +35,5 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           KOTE_API_KEY: ${{ secrets.KOTE_API_KEY }}
+          COINGECKO_DEMO_API_KEY: ${{ secrets.COINGECKO_DEMO_API_KEY }}
         run: python whale_analyzer.py
