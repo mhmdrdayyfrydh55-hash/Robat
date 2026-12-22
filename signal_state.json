@@ -1,14 +1,6 @@
 {
-  "active_trade": {
-    "direction": "SELL",
-    "entry": 45065.7,
-    "stop": 45396.95785714286,
-    "target1": 44568.813214285714,
-    "target2": 44237.55535714285,
-    "target1_hit": false,
-    "opened_at": 1797963088,
-    "entry_candle": 1797961500000
-  },
+  "active_trade": null,
   "last_entry_candle": 1797961500000,
-  "last_report_key": "1797960600000-SELL-False-0-False-False"
+  "last_report_key": "1797960600000-SELL-False-0-False-False",
+  "last_monitor_candle": 1797969000000
 }
