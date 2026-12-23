@@ -108,6 +108,14 @@ def telegram_send(message):
         "chat_id": CHAT_ID,
         "text": message,
         "disable_web_page_preview": True,
+        "reply_markup": {
+            "keyboard": [
+                [{"text": "📊 تحلیل فوری"}]
+            ],
+            "resize_keyboard": True,
+            "is_persistent": True,
+            "input_field_placeholder": "برای دریافت تحلیل جدید بزن",
+        },
     }
 
     for attempt in range(1, 4):
@@ -694,7 +702,11 @@ def telegram_manual_request(state):
             chat = message.get("chat") or {}
             words = (message.get("text") or "").strip().split()
             command = words[0].split("@")[0].lower() if words else ""
-            if str(chat.get("id", "")) == str(CHAT_ID) and command in ("/analyze", "/analysis"):
+            button_pressed = (message.get("text") or "").strip()
+            if str(chat.get("id", "")) == str(CHAT_ID) and (
+                command in ("/analyze", "/analysis")
+                or button_pressed == "📊 تحلیل فوری"
+            ):
                 requested = True
 
         if requested:
