@@ -6,150 +6,150 @@ import base64
 import requests
 from datetime import datetime, timezone
 
-# ==================================================
-# BTC SIGNAL ANALYZER V9.0
-# 4H Direction + 1H Confirmation + 15M Entry
-# 5M Trade Monitoring + GitHub Persistent State
-# ==================================================
+# =========================================================
+# BTC INTELLIGENCE 5M V1
+# Technical + Fundamental + Market Psychology
+# =========================================================
 
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+CG_KEY = os.getenv("COINGECKO_DEMO_API_KEY", "")
 
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
-GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "").strip()
-GITHUB_BRANCH = os.getenv("GITHUB_REF_NAME", "main").strip()
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "mhmdrdayyfrydh55-hash/Robat")
+GITHUB_BRANCH = os.getenv("GITHUB_REF_NAME", "main")
+STATE_FILE = "btc_intelligence_state.json"
 
 SYMBOL = "BTCUSDT"
-BINANCE = "https://data-api.binance.vision"
-STATE_FILE = "signal_state.json"
 
-REQUEST_TIMEOUT = 20
-MIN_ENTRY_SCORE = 3
+BINANCE = "https://data-api.binance.vision"
+FUTURES = "https://fapi.binance.com"
+COINGECKO = "https://api.coingecko.com/api/v3"
+
+TIMEFRAMES = {
+    "5m": 0.40,
+    "15m": 0.25,
+    "1h": 0.20,
+    "4h": 0.15
+}
+
+MIN_SIGNAL = 0.22
+MIN_TF5 = 0.15
+CONFIRM_BARS = 2
+MIN_SWITCH_SECONDS = 900
+REPORT_INTERVAL = 1800
+
+HEADERS = {
+    "User-Agent": "BTC-INTELLIGENCE-5M/1.0"
+}
 
 session = requests.Session()
-session.headers.update({
-    "User-Agent": "BTC-Signal-Analyzer-V9"
-})
+session.headers.update(HEADERS)
 
 
-# ==================================================
-# GENERAL
-# ==================================================
+# =========================================================
+# HTTP
+# =========================================================
 
-def now_utc():
-    return datetime.now(timezone.utc).strftime(
-        "%Y-%m-%d %H:%M:%S UTC"
-    )
-
-
-def log(message):
-    print(f"[{now_utc()}] {message}", flush=True)
-
-
-def safe_float(value, default=0.0):
+def get_json(url, params=None, headers=None, timeout=12):
     try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-# ==================================================
-# TELEGRAM
-# ==================================================
-
-def send_telegram(message):
-    if not BOT_TOKEN or not CHAT_ID:
-        raise RuntimeError(
-            "Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID"
+        r = session.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=timeout
         )
+        r.raise_for_status()
+        return r.json()
+    except Exception as e:
+        print("HTTP ERROR:", url, str(e))
+        return None
+
+
+# =========================================================
+# TELEGRAM
+# =========================================================
+
+def telegram(message):
+    if not BOT_TOKEN or not CHAT_ID:
+        print(message)
+        return False
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
-    response = session.post(
-        url,
-        json={
-            "chat_id": CHAT_ID,
-            "text": message,
-            "disable_web_page_preview": True
-        },
-        timeout=REQUEST_TIMEOUT
-    )
-
-    response.raise_for_status()
-    result = response.json()
-
-    if not result.get("ok"):
-        raise RuntimeError(
-            f"Telegram API error: {result}"
-        )
-
-    log("Telegram message sent successfully")
+    try:
+        for i in range(0, len(message), 3900):
+            r = requests.post(
+                url,
+                json={
+                    "chat_id": CHAT_ID,
+                    "text": message[i:i + 3900],
+                    "disable_web_page_preview": True
+                },
+                timeout=15
+            )
+            r.raise_for_status()
+        return True
+    except Exception as e:
+        print("TELEGRAM ERROR:", e)
+        return False
 
 
-# ==================================================
-# GITHUB STATE
-# ==================================================
-
-def github_headers():
-    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
-        raise RuntimeError(
-            "Missing GitHub state configuration"
-        )
-
-    return {
-        "Authorization": f"Bearer {GITHUB_TOKEN}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28"
-    }
-
-
-def state_url():
-    return (
-        "https://api.github.com/repos/"
-        f"{GITHUB_REPOSITORY}/contents/{STATE_FILE}"
-    )
-
-
-def default_state():
-    return {
-        "active_trade": None,
-        "last_entry_candle": 0,
-        "last_report_key": "",
-        "last_monitor_candle": 0
-    }
-
+# =========================================================
+# PERSISTENT STATE - GITHUB
+# =========================================================
 
 def load_state():
-    response = session.get(
-        state_url(),
-        headers=github_headers(),
-        params={"ref": GITHUB_BRANCH},
-        timeout=REQUEST_TIMEOUT
+    empty = {
+        "signal": "NEUTRAL",
+        "pending": "",
+        "pending_count": 0,
+        "pending_candle": 0,
+        "last_change": 0,
+        "last_report": 0,
+        "last_oi": None,
+        "last_price": None
+    }
+
+    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+        try:
+            with open(STATE_FILE, "r") as f:
+                empty.update(json.load(f))
+        except Exception:
+            pass
+        return empty, None
+
+    url = (
+        f"https://api.github.com/repos/{GITHUB_REPOSITORY}"
+        f"/contents/{STATE_FILE}"
     )
 
-    if response.status_code == 404:
-        log("State file not found. Creating initial state.")
-        return default_state(), None
+    try:
+        r = requests.get(
+            url,
+            headers={
+                "Authorization": f"Bearer {GITHUB_TOKEN}",
+                "Accept": "application/vnd.github+json"
+            },
+            params={"ref": GITHUB_BRANCH},
+            timeout=15
+        )
 
-    response.raise_for_status()
+        if r.status_code == 200:
+            data = r.json()
+            content = base64.b64decode(data["content"]).decode()
+            empty.update(json.loads(content))
+            return empty, data["sha"]
 
-    obj = response.json()
+        if r.status_code == 404:
+            return empty, None
 
-    content = base64.b64decode(
-        obj["content"]
-    ).decode("utf-8")
+        print("STATE READ ERROR:", r.status_code)
 
-    state = json.loads(content)
+    except Exception as e:
+        print("STATE ERROR:", e)
 
-    if not isinstance(state, dict):
-        raise RuntimeError("Invalid state file format")
-
-    defaults = default_state()
-
-    for key, value in defaults.items():
-        state.setdefault(key, value)
-
-    return state, obj["sha"]
+    return empty, None
 
 
 def save_state(state, sha):
@@ -159,48 +159,49 @@ def save_state(state, sha):
         indent=2
     )
 
-    encoded = base64.b64encode(
-        content.encode("utf-8")
-    ).decode("utf-8")
+    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+        with open(STATE_FILE, "w") as f:
+            f.write(content)
+        return
+
+    url = (
+        f"https://api.github.com/repos/{GITHUB_REPOSITORY}"
+        f"/contents/{STATE_FILE}"
+    )
 
     payload = {
-        "message": "Update BTC Signal Analyzer state",
-        "content": encoded,
+        "message": "Update BTC Intelligence state",
+        "content": base64.b64encode(
+            content.encode()
+        ).decode(),
         "branch": GITHUB_BRANCH
     }
 
     if sha:
         payload["sha"] = sha
 
-    response = session.put(
-        state_url(),
-        headers=github_headers(),
-        json=payload,
-        timeout=REQUEST_TIMEOUT
-    )
-
-    response.raise_for_status()
-    log("GitHub state saved")
-
-
-# ==================================================
-# BINANCE DATA
-# ==================================================
-
-def get_json(path, params=None):
-    response = session.get(
-        BINANCE + path,
-        params=params,
-        timeout=REQUEST_TIMEOUT
-    )
-
-    response.raise_for_status()
-    return response.json()
+    try:
+        r = requests.put(
+            url,
+            headers={
+                "Authorization": f"Bearer {GITHUB_TOKEN}",
+                "Accept": "application/vnd.github+json"
+            },
+            json=payload,
+            timeout=20
+        )
+        r.raise_for_status()
+    except Exception as e:
+        print("STATE SAVE ERROR:", e)
 
 
-def get_candles(interval, limit=180):
-    rows = get_json(
-        "/api/v3/klines",
+# =========================================================
+# BINANCE SPOT CANDLES
+# =========================================================
+
+def get_candles(interval, limit=300):
+    data = get_json(
+        BINANCE + "/api/v3/klines",
         {
             "symbol": SYMBOL,
             "interval": interval,
@@ -208,84 +209,56 @@ def get_candles(interval, limit=180):
         }
     )
 
-    current_ms = int(time.time() * 1000)
+    if not isinstance(data, list) or len(data) < 100:
+        return None
+
+    # آخرین کندل ممکن است هنوز بسته نشده باشد.
+    data = data[:-1]
+
     candles = []
 
-    for row in rows:
-        close_time = int(row[6])
-
-        # Only closed candles
-        if close_time >= current_ms:
-            continue
-
+    for x in data:
         candles.append({
-            "time": int(row[0]),
-            "close_time": close_time,
-            "open": float(row[1]),
-            "high": float(row[2]),
-            "low": float(row[3]),
-            "close": float(row[4]),
-            "volume": float(row[5]),
-            "buy_volume": float(row[9])
+            "time": int(x[0]),
+            "open": float(x[1]),
+            "high": float(x[2]),
+            "low": float(x[3]),
+            "close": float(x[4]),
+            "volume": float(x[5]),
+            "buy_volume": float(x[9])
         })
-
-    if len(candles) < 60:
-        raise RuntimeError(
-            f"Insufficient closed candles for {interval}"
-        )
 
     return candles
 
 
-def get_live_price():
-    data = get_json(
-        "/api/v3/ticker/price",
-        {"symbol": SYMBOL}
-    )
-
-    return float(data["price"])
-
-
-# ==================================================
-# EMA
-# ==================================================
+# =========================================================
+# TECHNICAL INDICATORS
+# =========================================================
 
 def ema(values, period):
     if len(values) < period:
-        raise ValueError("Not enough values for EMA")
+        return None
 
-    result = [None] * len(values)
+    alpha = 2 / (period + 1)
+    result = sum(values[:period]) / period
 
-    current = sum(values[:period]) / period
-    result[period - 1] = current
-
-    multiplier = 2.0 / (period + 1)
-
-    for i in range(period, len(values)):
-        current = (
-            values[i] * multiplier
-            + current * (1 - multiplier)
-        )
-        result[i] = current
+    for value in values[period:]:
+        result = value * alpha + result * (1 - alpha)
 
     return result
 
 
-# ==================================================
-# RSI
-# ==================================================
-
 def rsi(values, period=14):
     if len(values) <= period:
-        return 50.0
+        return 50
 
-    changes = [
-        values[i] - values[i - 1]
-        for i in range(1, len(values))
-    ]
+    gains = []
+    losses = []
 
-    gains = [max(x, 0) for x in changes]
-    losses = [max(-x, 0) for x in changes]
+    for i in range(1, len(values)):
+        change = values[i] - values[i - 1]
+        gains.append(max(change, 0))
+        losses.append(max(-change, 0))
 
     avg_gain = sum(gains[:period]) / period
     avg_loss = sum(losses[:period]) / period
@@ -300,615 +273,772 @@ def rsi(values, period=14):
         ) / period
 
     if avg_loss == 0:
-        if avg_gain == 0:
-            return 50.0
-        return 100.0
+        return 100
 
     rs = avg_gain / avg_loss
-    return 100.0 - (100.0 / (1.0 + rs))
+    return 100 - (100 / (1 + rs))
 
 
-# ==================================================
-# MACD
-# ==================================================
+def atr(candles, period=14):
+    if len(candles) < period + 1:
+        return None
+
+    tr = []
+
+    for i in range(1, len(candles)):
+        c = candles[i]
+        prev = candles[i - 1]["close"]
+
+        tr.append(max(
+            c["high"] - c["low"],
+            abs(c["high"] - prev),
+            abs(c["low"] - prev)
+        ))
+
+    return sum(tr[-period:]) / period
+
+
+def vwap(candles, period=50):
+    subset = candles[-period:]
+    total_pv = 0
+    total_volume = 0
+
+    for c in subset:
+        typical = (
+            c["high"] + c["low"] + c["close"]
+        ) / 3
+
+        total_pv += typical * c["volume"]
+        total_volume += c["volume"]
+
+    if total_volume == 0:
+        return None
+
+    return total_pv / total_volume
+
 
 def macd_histogram(values):
     fast = ema(values, 12)
     slow = ema(values, 26)
 
-    macd_values = []
+    if fast is None or slow is None:
+        return 0
 
-    for a, b in zip(fast, slow):
-        if a is not None and b is not None:
-            macd_values.append(a - b)
+    # محاسبه سری MACD برای سیگنال دقیق‌تر
+    alpha_fast = 2 / 13
+    alpha_slow = 2 / 27
 
-    if len(macd_values) < 10:
-        return 0.0
+    ef = sum(values[:12]) / 12
+    es = sum(values[:26]) / 26
 
-    signal = ema(macd_values, 9)
+    series = []
 
-    return macd_values[-1] - signal[-1]
+    for value in values:
+        ef = alpha_fast * value + (1 - alpha_fast) * ef
+        es = alpha_slow * value + (1 - alpha_slow) * es
+        series.append(ef - es)
 
+    signal = ema(series, 9)
 
-# ==================================================
-# ATR
-# ==================================================
+    if signal is None:
+        return 0
 
-def calculate_atr(candles, period=14):
-    ranges = []
-
-    for i in range(1, len(candles)):
-        candle = candles[i]
-        previous_close = candles[i - 1]["close"]
-
-        true_range = max(
-            candle["high"] - candle["low"],
-            abs(candle["high"] - previous_close),
-            abs(candle["low"] - previous_close)
-        )
-
-        ranges.append(true_range)
-
-    if len(ranges) < period:
-        return 0.0
-
-    return sum(ranges[-period:]) / period
+    return series[-1] - signal
 
 
-# ==================================================
-# VOLUME DELTA
-# ==================================================
+# =========================================================
+# CANDLE STRUCTURE
+# =========================================================
 
-def volume_delta(candles, count=20):
-    recent = candles[-count:]
+def candle_structure(candles):
+    recent = candles[-21:-1]
+    last = candles[-1]
 
-    total_volume = sum(
-        x["volume"] for x in recent
-    )
+    resistance = max(c["high"] for c in recent)
+    support = min(c["low"] for c in recent)
 
-    buy_volume = sum(
-        x["buy_volume"] for x in recent
-    )
+    bullish_break = last["close"] > resistance
+    bearish_break = last["close"] < support
 
-    if total_volume <= 0:
-        return 0.0
+    body = last["close"] - last["open"]
+    candle_range = max(last["high"] - last["low"], 1e-12)
 
-    return (
-        (2 * buy_volume - total_volume)
-        / total_volume
-    )
+    body_ratio = abs(body) / candle_range
+
+    upper_wick = (
+        last["high"] - max(last["open"], last["close"])
+    ) / candle_range
+
+    lower_wick = (
+        min(last["open"], last["close"]) - last["low"]
+    ) / candle_range
+
+    return {
+        "support": support,
+        "resistance": resistance,
+        "bull_break": bullish_break,
+        "bear_break": bearish_break,
+        "body_ratio": body_ratio,
+        "upper_wick": upper_wick,
+        "lower_wick": lower_wick
+    }
 
 
-# ==================================================
+# =========================================================
 # TIMEFRAME ANALYSIS
-# ==================================================
+# =========================================================
 
 def analyze_timeframe(candles):
-    closes = [x["close"] for x in candles]
+    if not candles or len(candles) < 100:
+        raise ValueError("Insufficient candle data")
 
-    ema20 = ema(closes, 20)
-    ema50 = ema(closes, 50)
+    closes = [c["close"] for c in candles]
+    volumes = [c["volume"] for c in candles]
 
     price = closes[-1]
-    e20 = ema20[-1]
-    e50 = ema50[-1]
-    previous_e20 = ema20[-4]
 
-    current_rsi = rsi(closes)
-    delta = volume_delta(candles)
+    e9 = ema(closes, 9)
+    e20 = ema(closes, 20)
+    e50 = ema(closes, 50)
+    e200 = ema(closes, 200)
 
-    score = 0
+    rv = rsi(closes)
+    mh = macd_histogram(closes)
+    av = atr(candles)
+    vw = vwap(candles)
 
-    if price > e20:
-        score += 1
-    elif price < e20:
-        score -= 1
+    if None in (e9, e20, e50, e200, av, vw):
+        raise ValueError("Indicator calculation failed")
+
+    avg_volume = sum(volumes[-21:-1]) / 20
+    volume_ratio = (
+        volumes[-1] / avg_volume if avg_volume > 0 else 0
+    )
+
+    structure = candle_structure(candles)
+
+    score = 0.0
+
+    # EMA trend
+    if e9 > e20:
+        score += 0.18
+    else:
+        score -= 0.18
 
     if e20 > e50:
-        score += 1
-    elif e20 < e50:
-        score -= 1
+        score += 0.18
+    else:
+        score -= 0.18
 
-    if e20 > previous_e20:
-        score += 1
-    elif e20 < previous_e20:
-        score -= 1
+    if price > e200:
+        score += 0.14
+    else:
+        score -= 0.14
 
-    if current_rsi >= 52:
-        score += 1
-    elif current_rsi <= 48:
-        score -= 1
+    # RSI momentum
+    if 52 <= rv <= 70:
+        score += 0.13
+    elif 30 <= rv < 48:
+        score -= 0.13
+    elif rv > 75:
+        score -= 0.04
+    elif rv < 25:
+        score += 0.04
 
-    if delta >= 0.03:
-        score += 1
-    elif delta <= -0.03:
-        score -= 1
+    # MACD
+    if mh > 0:
+        score += 0.13
+    else:
+        score -= 0.13
+
+    # VWAP
+    if price > vw:
+        score += 0.12
+    else:
+        score -= 0.12
+
+    # Volume confirmation
+    if volume_ratio >= 1.5:
+        if closes[-1] > candles[-1]["open"]:
+            score += 0.10
+        else:
+            score -= 0.10
+
+    # Market structure
+    if structure["bull_break"]:
+        score += 0.15
+
+    if structure["bear_break"]:
+        score -= 0.15
+
+    # Rejection wicks
+    if structure["lower_wick"] > 0.55:
+        score += 0.05
+
+    if structure["upper_wick"] > 0.55:
+        score -= 0.05
+
+    score = max(-1, min(1, score))
 
     return {
         "score": score,
         "price": price,
-        "rsi": current_rsi,
-        "delta": delta,
+        "rsi": rv,
+        "atr": av,
         "ema20": e20,
-        "ema50": e50
+        "ema50": e50,
+        "ema200": e200,
+        "vwap": vw,
+        "volume_ratio": volume_ratio,
+        "support": structure["support"],
+        "resistance": structure["resistance"],
+        "bull_break": structure["bull_break"],
+        "bear_break": structure["bear_break"]
     }
 
 
-# ==================================================
-# MARKET DIRECTION
-# ==================================================
+# =========================================================
+# FUNDAMENTAL ANALYSIS
+# =========================================================
 
-def get_main_direction(data):
-    if data["score"] >= 3:
-        return "BUY"
+def fundamental_analysis():
+    score = 0.0
+    notes = []
 
-    if data["score"] <= -3:
-        return "SELL"
+    # CoinGecko market information
+    headers = {}
 
-    return "NEUTRAL"
+    if CG_KEY:
+        headers["x-cg-demo-api-key"] = CG_KEY
 
-
-def confirm_direction(direction, data):
-    if direction == "BUY":
-        return data["score"] >= 2
-
-    if direction == "SELL":
-        return data["score"] <= -2
-
-    return False
-
-
-# ==================================================
-# 15M ENTRY TRIGGER
-# ==================================================
-
-def entry_trigger(direction, candles, data):
-    current = candles[-1]
-    previous = candles[-2]
-
-    score = 0
-    price = current["close"]
-
-    if direction == "BUY" and price > data["ema20"]:
-        score += 1
-
-    elif direction == "SELL" and price < data["ema20"]:
-        score += 1
-
-    if direction == "BUY" and price > previous["close"]:
-        score += 1
-
-    elif direction == "SELL" and price < previous["close"]:
-        score += 1
-
-    if direction == "BUY" and data["delta"] > 0.03:
-        score += 1
-
-    elif direction == "SELL" and data["delta"] < -0.03:
-        score += 1
-
-    histogram = macd_histogram(
-        [x["close"] for x in candles]
+    global_data = get_json(
+        COINGECKO + "/global",
+        headers=headers
     )
 
-    if direction == "BUY" and histogram > 0:
-        score += 1
+    if global_data and "data" in global_data:
+        d = global_data["data"]
 
-    elif direction == "SELL" and histogram < 0:
-        score += 1
-
-    candle_range = current["high"] - current["low"]
-
-    if candle_range > 0:
-        position = (
-            current["close"] - current["low"]
-        ) / candle_range
-
-        if direction == "BUY" and position >= 0.60:
-            score += 1
-
-        elif direction == "SELL" and position <= 0.40:
-            score += 1
-
-    return score >= MIN_ENTRY_SCORE, score
-
-
-# ==================================================
-# TRADE PLAN
-# ==================================================
-
-def create_signal(direction, candles):
-    entry = candles[-1]["close"]
-    atr = calculate_atr(candles)
-
-    if atr <= 0:
-        raise RuntimeError("Invalid ATR")
-
-    risk = atr * 1.5
-
-    if direction == "BUY":
-        stop = entry - risk
-        target1 = entry + risk * 1.5
-        target2 = entry + risk * 2.5
-
-    else:
-        stop = entry + risk
-        target1 = entry - risk * 1.5
-        target2 = entry - risk * 2.5
-
-    return {
-        "direction": direction,
-        "entry": entry,
-        "stop": stop,
-        "target1": target1,
-        "target2": target2,
-        "target1_hit": False,
-        "opened_at": int(time.time()),
-        "entry_candle": candles[-1]["time"]
-    }
-
-
-def signal_message(trade, score, price):
-    if trade["direction"] == "BUY":
-        title = "🟢 سیگنال خرید بیت‌کوین"
-    else:
-        title = "🔴 سیگنال فروش بیت‌کوین"
-
-    return "\n".join([
-        "🐋 BTC SIGNAL ANALYZER V9",
-        "━━━━━━━━━━━━━━━━━━",
-        title,
-        "",
-        f"قیمت فعلی: {price:.2f}",
-        f"قیمت ورود: {trade['entry']:.2f}",
-        f"حد ضرر: {trade['stop']:.2f}",
-        f"هدف اول: {trade['target1']:.2f}",
-        f"هدف دوم: {trade['target2']:.2f}",
-        "",
-        f"قدرت ورود: {score}/5",
-        "تأیید ۴ ساعته: موفق ✅",
-        "تأیید ۱ ساعته: موفق ✅",
-        "ورود ۱۵ دقیقه: موفق ✅",
-        "",
-        "⚠️ این فقط سیگنال تحلیلی است؛ سفارش خودکار ثبت نمی‌شود.",
-        now_utc()
-    ])
-
-
-# ==================================================
-# 5M TRADE MONITOR
-# ==================================================
-
-def monitor_trade(trade, candle, opposite):
-    direction = trade["direction"]
-
-    high = candle["high"]
-    low = candle["low"]
-
-    if direction == "BUY":
-        stop_hit = low <= trade["stop"]
-        target2_hit = high >= trade["target2"]
-        target1_hit = high >= trade["target1"]
-
-    else:
-        stop_hit = high >= trade["stop"]
-        target2_hit = low <= trade["target2"]
-        target1_hit = low <= trade["target1"]
-
-    # Conservative rule:
-    # If stop and target are both touched in one candle,
-    # assume stop happened first.
-    if stop_hit:
-        if trade["target1_hit"]:
-            return "BREAKEVEN"
-        return "STOP"
-
-    if target2_hit:
-        return "TARGET2"
-
-    if target1_hit and not trade["target1_hit"]:
-        trade["target1_hit"] = True
-        trade["stop"] = trade["entry"]
-        return "TARGET1"
-
-    if opposite:
-        return "REVERSAL"
-
-    return None
-
-
-def trade_event_message(event, trade, candle):
-    price = candle["close"]
-
-    messages = {
-        "TARGET1": (
-            "🎯 هدف اول لمس شد!\n"
-            f"قیمت بسته‌شدن کندل: {price:.2f}\n"
-            f"حد ضرر به نقطه ورود منتقل شد: {trade['entry']:.2f}\n"
-            "معامله هنوز در حال پیگیری است."
-        ),
-
-        "TARGET2": (
-            "🏁 هدف دوم لمس شد!\n"
-            f"قیمت کندل: {price:.2f}\n"
-            "پیگیری سیگنال پایان یافت."
-        ),
-
-        "STOP": (
-            "🛑 حد ضرر لمس شد!\n"
-            f"قیمت کندل: {price:.2f}\n"
-            "پیگیری سیگنال پایان یافت."
-        ),
-
-        "BREAKEVEN": (
-            "🟡 حد سربه‌سر لمس شد!\n"
-            f"قیمت کندل: {price:.2f}\n"
-            "پیگیری سیگنال پایان یافت."
-        ),
-
-        "REVERSAL": (
-            "⚠️ تغییر جهت تأییدشده بازار!\n"
-            f"قیمت فعلی: {price:.2f}\n"
-            "وضعیت معامله را بررسی کن؛ خروج خودکار انجام نشده است."
+        market_change = float(
+            d.get("market_cap_change_percentage_24h_usd") or 0
         )
-    }
 
-    return messages.get(event, "")
+        if market_change > 1:
+            score += 0.30
+            notes.append("رشد ارزش کل بازار")
+
+        elif market_change < -1:
+            score -= 0.30
+            notes.append("افت ارزش کل بازار")
+
+        else:
+            notes.append("ارزش کل بازار تقریباً خنثی")
+
+    else:
+        notes.append("اطلاعات CoinGecko در دسترس نیست")
+
+    # Fear and Greed
+    fg = get_json("https://api.alternative.me/fng/")
+
+    fear_value = None
+
+    if fg and fg.get("data"):
+        fear_value = int(fg["data"][0]["value"])
+
+        if fear_value <= 20:
+            score += 0.12
+            notes.append("ترس شدید؛ احتمال فشار فروش اشباع")
+
+        elif fear_value >= 80:
+            score -= 0.12
+            notes.append("طمع شدید؛ احتمال خرید هیجانی")
+
+        else:
+            notes.append(f"ترس و طمع: {fear_value}")
+
+    else:
+        notes.append("شاخص ترس و طمع ناموجود")
+
+    # GDELT News
+    news = get_json(
+        "https://api.gdeltproject.org/api/v2/doc/doc",
+        {
+            "query": "Bitcoin OR BTC",
+            "mode": "ArtList",
+            "format": "json",
+            "maxrecords": 30,
+            "timespan": "24h",
+            "sort": "DateDesc"
+        },
+        timeout=20
+    )
+
+    positive_words = [
+        "approval", "adoption", "inflow", "surge",
+        "bullish", "record high", "positive",
+        "institutional buying", "etf inflow"
+    ]
+
+    negative_words = [
+        "hack", "ban", "lawsuit", "outflow",
+        "crash", "bearish", "negative",
+        "liquidation", "etf outflow", "fraud"
+    ]
+
+    positive = 0
+    negative = 0
+
+    if news and isinstance(news.get("articles"), list):
+        for article in news["articles"]:
+            title = (
+                article.get("title") or ""
+            ).lower()
+
+            positive += sum(
+                1 for word in positive_words if word in title
+            )
+
+            negative += sum(
+                1 for word in negative_words if word in title
+            )
+
+        if positive + negative > 0:
+            news_score = (
+                positive - negative
+            ) / (positive + negative)
+
+            score += max(-0.25, min(0.25, news_score * 0.25))
+
+        notes.append(
+            f"اخبار مثبت: {positive} | منفی: {negative}"
+        )
+    else:
+        notes.append("داده خبری در دسترس نیست")
+
+    return max(-1, min(1, score)), notes, fear_value
 
 
-# ==================================================
-# STATUS REPORT
-# ==================================================
+# =========================================================
+# FUTURES AND MARKET PSYCHOLOGY
+# =========================================================
 
-def status_message(direction, d4, d1, d15,
-                   confirmed, triggered, score, price):
+def psychology_analysis(state):
+    score = 0.0
+    notes = []
 
-    direction_text = {
-        "BUY": "🟢 صعودی",
-        "SELL": "🔴 نزولی",
+    funding_data = get_json(
+        FUTURES + "/fapi/v1/fundingRate",
+        {"symbol": SYMBOL, "limit": 1}
+    )
+
+    oi_data = get_json(
+        FUTURES + "/fapi/v1/openInterest",
+        {"symbol": SYMBOL}
+    )
+
+    ratio_data = get_json(
+        FUTURES + "/futures/data/takerlongshortRatio",
+        {
+            "symbol": SYMBOL,
+            "period": "5m",
+            "limit": 2
+        }
+    )
+
+    funding = None
+    oi = None
+    taker_ratio = None
+
+    if funding_data:
+        funding = float(funding_data[-1]["fundingRate"])
+
+        if funding > 0.0003:
+            score -= 0.20
+            notes.append("ازدحام معاملات لانگ")
+
+        elif funding < -0.0003:
+            score += 0.20
+            notes.append("ازدحام معاملات شورت")
+
+        else:
+            notes.append("فاندینگ متعادل")
+
+    else:
+        notes.append("فاندینگ در دسترس نیست")
+
+    if oi_data:
+        oi = float(oi_data["openInterest"])
+
+        old_oi = state.get("last_oi")
+        old_price = state.get("last_price")
+
+        # OI به‌تنهایی جهت بازار را مشخص نمی‌کند.
+        if old_oi and old_price:
+            oi_change = (oi - old_oi) / old_oi
+            price = state.get("last_price")
+
+            if oi_change > 0.015 and price:
+                notes.append("افزایش قابل توجه Open Interest")
+
+            elif oi_change < -0.015:
+                notes.append("کاهش قابل توجه Open Interest")
+
+    else:
+        notes.append("Open Interest در دسترس نیست")
+
+    if ratio_data:
+        taker_ratio = float(
+            ratio_data[-1]["buySellRatio"]
+        )
+
+        if taker_ratio > 1.15:
+            score += 0.15
+            notes.append("قدرت خرید تهاجمی بیشتر است")
+
+        elif taker_ratio < 0.87:
+            score -= 0.15
+            notes.append("قدرت فروش تهاجمی بیشتر است")
+
+        else:
+            notes.append("فشار خرید و فروش متعادل")
+
+    else:
+        notes.append("نسبت خریدار و فروشنده ناموجود")
+
+    # تغییر OI همراه با تغییر قیمت
+    if oi is not None:
+        old_oi = state.get("last_oi")
+        old_price = state.get("last_price")
+
+        if old_oi and old_price and old_price > 0:
+            oi_change = (oi - old_oi) / old_oi
+            price_change = (
+                state["last_price"] - old_price
+            ) / old_price
+
+            if oi_change > 0.01 and price_change > 0.002:
+                score += 0.15
+                notes.append("رشد قیمت همراه با ورود قراردادها")
+
+            elif oi_change > 0.01 and price_change < -0.002:
+                score -= 0.15
+                notes.append("افت قیمت همراه با افزایش قراردادها")
+
+            elif oi_change < -0.01:
+                notes.append("کاهش قراردادهای باز")
+
+    return max(-1, min(1, score)), notes, oi
+
+
+# =========================================================
+# FINAL DECISION
+# =========================================================
+
+def make_decision(technical, fundamental, psychology):
+    total = sum(
+        technical[tf]["score"] * weight
+        for tf, weight in TIMEFRAMES.items()
+    )
+
+    # فاندامنتال و روان‌شناسی نقش فیلتر دارند.
+    total = (
+        total * 0.75
+        + fundamental * 0.10
+        + psychology * 0.15
+    )
+
+    tf5 = technical["5m"]["score"]
+    tf15 = technical["15m"]["score"]
+    tf1h = technical["1h"]["score"]
+    tf4h = technical["4h"]["score"]
+
+    if total >= MIN_SIGNAL and tf5 >= MIN_TF5:
+        if tf15 > -0.10 and tf1h > -0.25 and tf4h > -0.35:
+            return "BUY", total
+
+    if total <= -MIN_SIGNAL and tf5 <= -MIN_TF5:
+        if tf15 < 0.10 and tf1h < 0.25 and tf4h < 0.35:
+            return "SELL", total
+
+    return "NEUTRAL", total
+
+
+# =========================================================
+# SIGNAL CONFIRMATION AND ANTI-FLIP
+# =========================================================
+
+def confirm_signal(candidate, candle_time, state):
+    now = int(time.time())
+
+    current = state.get("signal", "NEUTRAL")
+
+    if candidate == current:
+        state["pending"] = ""
+        state["pending_count"] = 0
+        state["pending_candle"] = candle_time
+        return current, "سیگنال قبلی همچنان معتبر است"
+
+    if candidate == "NEUTRAL":
+        state["pending"] = ""
+        state["pending_count"] = 0
+        state["pending_candle"] = candle_time
+        state["signal"] = "NEUTRAL"
+        state["last_change"] = now
+
+        return "NEUTRAL", "شرایط ورود تأیید نشد"
+
+    if state.get("pending_candle") != candle_time:
+        if state.get("pending") == candidate:
+            state["pending_count"] = (
+                state.get("pending_count", 0) + 1
+            )
+        else:
+            state["pending"] = candidate
+            state["pending_count"] = 1
+
+        state["pending_candle"] = candle_time
+
+    if state["pending_count"] < CONFIRM_BARS:
+        return "NEUTRAL", (
+            "در انتظار تأیید کندل دوم؛ "
+            "هنوز سیگنال قطعی صادر نمی‌شود"
+        )
+
+    last_change = int(state.get("last_change", 0))
+
+    if current != "NEUTRAL":
+        if now - last_change < MIN_SWITCH_SECONDS:
+            return "NEUTRAL", (
+                "تغییر جهت هنوز تأیید زمانی نشده است"
+            )
+
+    state["signal"] = candidate
+    state["last_change"] = now
+    state["pending"] = ""
+    state["pending_count"] = 0
+
+    return candidate, "جهت جدید تأیید شد"
+
+
+# =========================================================
+# REPORT
+# =========================================================
+
+def report_text(
+    signal,
+    total,
+    technical,
+    fundamental,
+    fund_notes,
+    psychology,
+    psych_notes,
+    fear,
+    price,
+    reason
+):
+    labels = {
+        "BUY": "🟢 خرید",
+        "SELL": "🔴 فروش",
         "NEUTRAL": "⚪ خنثی"
-    }[direction]
+    }
 
-    if direction == "NEUTRAL":
-        result = "⚪ بازار جهت قطعی ندارد؛ فعلاً ورود نمی‌کنیم."
+    def direction(value):
+        if value > 0.12:
+            return "صعودی"
+        if value < -0.12:
+            return "نزولی"
+        return "خنثی"
 
-    elif not confirmed:
-        result = "⏳ تایم یک‌ساعته هنوز جهت ۴ ساعته را تأیید نکرده است."
+    t5 = technical["5m"]
 
-    elif triggered:
-        result = "✅ شرایط ورود ۱۵ دقیقه‌ای تأیید شده است."
+    text = f"""
+🐋 BTC INTELLIGENCE 5M V1
+━━━━━━━━━━━━━━━━━━
 
+📌 وضعیت نهایی: {labels[signal]}
+
+💰 قیمت بیت‌کوین:
+{price:,.2f} USDT
+
+📊 قدرت شواهد:
+{total:+.3f}
+
+━━━━━━━━━━━━━━━━━━
+📈 تحلیل تکنیکال
+
+5 دقیقه: {direction(technical['5m']['score'])}
+15 دقیقه: {direction(technical['15m']['score'])}
+1 ساعت: {direction(technical['1h']['score'])}
+4 ساعت: {direction(technical['4h']['score'])}
+
+RSI: {t5['rsi']:.2f}
+ATR: {t5['atr']:.2f}
+EMA20: {t5['ema20']:.2f}
+EMA50: {t5['ema50']:.2f}
+EMA200: {t5['ema200']:.2f}
+VWAP: {t5['vwap']:.2f}
+
+نسبت حجم: {t5['volume_ratio']:.2f}
+
+حمایت نزدیک: {t5['support']:.2f}
+مقاومت نزدیک: {t5['resistance']:.2f}
+
+━━━━━━━━━━━━━━━━━━
+🌍 تحلیل فاندامنتال
+
+امتیاز: {fundamental:+.2f}
+
+{chr(10).join('• ' + x for x in fund_notes)}
+
+━━━━━━━━━━━━━━━━━━
+🧠 روان‌شناسی بازار
+
+امتیاز: {psychology:+.2f}
+
+{chr(10).join('• ' + x for x in psych_notes)}
+
+شاخص ترس و طمع: {fear if fear is not None else 'ناموجود'}
+
+━━━━━━━━━━━━━━━━━━
+🎯 برنامه معامله
+"""
+
+    if signal in ("BUY", "SELL"):
+        av = t5["atr"]
+        risk = max(av * 1.5, price * 0.001)
+
+        if signal == "BUY":
+            sl = price - risk
+            tp1 = price + risk * 1.5
+            tp2 = price + risk * 2.0
+            tp3 = price + risk * 3.0
+        else:
+            sl = price + risk
+            tp1 = price - risk * 1.5
+            tp2 = price - risk * 2.0
+            tp3 = price - risk * 3.0
+
+        text += f"""
+ورود مرجع: {price:.2f}
+حد ضرر اولیه: {sl:.2f}
+هدف اول: {tp1:.2f}
+هدف دوم: {tp2:.2f}
+هدف سوم: {tp3:.2f}
+
+⚠️ ورود باید با کنترل اسپرد و اجرای واقعی انجام شود.
+"""
     else:
-        result = (
-            f"⏳ نقطه ورود کامل نیست؛ "
-            f"{score}/5 شرط برقرار است."
-        )
+        text += """
+⛔ فعلاً ورود نکن.
+بازار شرایط کافی برای خرید یا فروش ندارد.
+"""
 
-    return "\n".join([
-        "🐋 BTC SIGNAL ANALYZER V9",
-        "━━━━━━━━━━━━━━━━━━",
-        "📊 گزارش کامل تحلیل بیت‌کوین",
-        f"قیمت فعلی: {price:.2f}",
-        "",
-        f"جهت ۴ ساعته: {direction_text}",
-        f"امتیاز ۴ ساعته: {d4['score']}/5",
-        f"RSI چهار ساعته: {d4['rsi']:.1f}",
-        f"فشار حجم ۴ ساعته: {d4['delta'] * 100:.1f}%",
-        "",
-        f"امتیاز یک‌ساعته: {d1['score']}/5",
-        f"RSI یک‌ساعته: {d1['rsi']:.1f}",
-        f"تأیید یک‌ساعته: {'بله ✅' if confirmed else 'خیر ❌'}",
-        "",
-        f"امتیاز ۱۵ دقیقه: {d15['score']}/5",
-        f"قدرت ورود: {score}/5",
-        "",
-        result,
-        "",
-        now_utc()
-    ])
+    text += f"""
+━━━━━━━━━━━━━━━━━━
+🔒 کنترل سیگنال:
+{reason}
+
+⏱ تایم تصمیم: 5 دقیقه
+🕒 زمان گزارش: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+
+⚠️ امتیازها احتمال موفقیت نیستند.
+⚠️ تحلیل تضمین سود نیست.
+"""
+
+    return text
 
 
-# ==================================================
+# =========================================================
 # MAIN
-# ==================================================
+# =========================================================
 
 def main():
-    log("Starting BTC analyzer V9")
+    print("Starting BTC INTELLIGENCE 5M...")
+
+    if not BOT_TOKEN or not CHAT_ID:
+        raise RuntimeError("Telegram credentials are missing")
 
     state, sha = load_state()
 
-    manual = (
-        os.getenv("GITHUB_EVENT_NAME", "") == "workflow_dispatch"
-    )
+    technical = {}
 
-    # Get closed candles
-    candles4h = get_candles("4h")
-    candles1h = get_candles("1h")
-    candles15m = get_candles("15m")
-    candles5m = get_candles("5m")
+    for tf in TIMEFRAMES:
+        candles = get_candles(tf)
 
-    d4 = analyze_timeframe(candles4h)
-    d1 = analyze_timeframe(candles1h)
-    d15 = analyze_timeframe(candles15m)
-
-    direction = get_main_direction(d4)
-
-    confirmed = (
-        direction != "NEUTRAL"
-        and confirm_direction(direction, d1)
-    )
-
-    price = get_live_price()
-
-    log(
-        f"Direction={direction}, "
-        f"4H={d4['score']}, "
-        f"1H={d1['score']}, "
-        f"15M RSI={d15['rsi']:.1f}"
-    )
-
-    # ------------------------------------------------
-    # EXISTING TRADE
-    # ------------------------------------------------
-
-    trade = state.get("active_trade")
-
-    if trade:
-        opposite = (
-            confirmed
-            and direction != trade["direction"]
-        )
-
-        latest_5m = candles5m[-1]
-        monitor_time = latest_5m["time"]
-
-        last_monitor = int(
-            state.get("last_monitor_candle", 0)
-        )
-
-        if monitor_time > last_monitor:
-            event = monitor_trade(
-                trade,
-                latest_5m,
-                opposite
+        if not candles:
+            raise RuntimeError(
+                f"Missing or incomplete Binance data: {tf}"
             )
 
-            state["last_monitor_candle"] = monitor_time
+        technical[tf] = analyze_timeframe(candles)
 
-            if event:
-                message = trade_event_message(
-                    event, trade, latest_5m
-                )
+    price = technical["5m"]["price"]
 
-                if event == "TARGET1":
-                    state["active_trade"] = trade
-                else:
-                    state["active_trade"] = None
-
-                save_state(state, sha)
-                send_telegram(message)
-                return
-
-            save_state(state, sha)
-
-        if manual:
-            send_telegram(
-                "📌 وضعیت معامله فعال BTC\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                f"جهت: {trade['direction']}\n"
-                f"قیمت فعلی: {price:.2f}\n"
-                f"ورود: {trade['entry']:.2f}\n"
-                f"حد ضرر: {trade['stop']:.2f}\n"
-                f"هدف اول: {trade['target1']:.2f}\n"
-                f"هدف دوم: {trade['target2']:.2f}\n"
-                "وضعیت: در حال پیگیری"
-            )
-
-        return
-
-    # ------------------------------------------------
-    # NEW ENTRY CHECK
-    # ------------------------------------------------
-
-    triggered = False
-    trigger_score = 0
-
-    if confirmed:
-        triggered, trigger_score = entry_trigger(
-            direction,
-            candles15m,
-            d15
-        )
-
-    candle_time = candles15m[-1]["time"]
-
-    last_entry = int(
-        state.get("last_entry_candle", 0)
+    # زمان آخرین کندل بسته شده 5 دقیقه
+    candle_time = int(
+        get_candles("5m")[-1]["time"]
     )
 
-    already_used = candle_time <= last_entry
+    fundamental, fund_notes, fear = fundamental_analysis()
 
-    # Same closed 15m candle is checked again
-    # until a signal is actually created.
-    if confirmed and triggered and not already_used:
-        trade = create_signal(
-            direction,
-            candles15m
-        )
+    psychology, psych_notes, oi = psychology_analysis(state)
 
-        state["active_trade"] = trade
-        state["last_entry_candle"] = candle_time
-        state["last_monitor_candle"] = 0
-
-        save_state(state, sha)
-
-        send_telegram(
-            signal_message(
-                trade,
-                trigger_score,
-                price
-            )
-        )
-        return
-
-    # ------------------------------------------------
-    # STATUS REPORT
-    # ------------------------------------------------
-
-    message = status_message(
-        direction,
-        d4,
-        d1,
-        d15,
-        confirmed,
-        triggered and not already_used,
-        trigger_score,
-        price
+    candidate, total = make_decision(
+        technical,
+        fundamental,
+        psychology
     )
 
-    if already_used:
-        message += (
-            "\n\n⚠️ کندل فعلی قبلاً برای سیگنال استفاده شده است."
-        )
-
-    report_key = (
-        f"{candle_time}|{direction}|{confirmed}|"
-        f"{trigger_score}|{triggered}|{already_used}"
+    signal, reason = confirm_signal(
+        candidate,
+        candle_time,
+        state
     )
 
-    # Manual button always returns a report.
-    # Scheduled runs only send changed reports.
-    if manual or state.get("last_report_key") != report_key:
-        send_telegram(message)
+    # به‌روزرسانی داده‌های مرجع OI و قیمت
+    if oi is not None:
+        state["last_oi"] = oi
 
-        state["last_report_key"] = report_key
-        save_state(state, sha)
+    state["last_price"] = price
 
-    log("Analysis completed successfully")
+    now = int(time.time())
 
+    # فقط تغییر سیگنال یا گزارش دوره‌ای ارسال شود.
+    should_send = (
+        signal != state.get("last_report_signal", "")
+        or now - int(state.get("last_report", 0))
+        >= REPORT_INTERVAL
+    )
 
-# ==================================================
-# ENTRY POINT
-# ==================================================
+    if should_send:
+        message = report_text(
+            signal,
+            total,
+            technical,
+            fundamental,
+            fund_notes,
+            psychology,
+            psych_notes,
+            fear,
+            price,
+            reason
+        )
+
+        if telegram(message):
+            state["last_report"] = now
+            state["last_report_signal"] = signal
+
+    save_state(state, sha)
+
+    print(
+        "FINAL:",
+        signal,
+        "SCORE:",
+        total,
+        "CANDIDATE:",
+        candidate
+    )
+
 
 if __name__ == "__main__":
-    try:
-        main()
-
-    except Exception as error:
-        log(f"FATAL ERROR: {repr(error)}")
-
-        try:
-            send_telegram(
-                "❌ خطای BTC SIGNAL ANALYZER V9\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                f"{repr(error)[:2500]}\n"
-                f"{now_utc()}"
-            )
-        except Exception as telegram_error:
-            log(
-                f"Could not send error to Telegram: "
-                f"{repr(telegram_error)}"
-            )
-
-        raise
+    main()
