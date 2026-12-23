@@ -783,40 +783,38 @@ def save_state(state):
 def confirm_signal(state, candidate, candle_time):
     current = state.get("confirmed_signal", "WAIT")
 
-    # Never count the same closed 5m candle twice.
+    # A closed candle can only be counted once. If the current
+    # candidate no longer agrees with the stored signal, do not
+    # keep displaying the old direction as an active instruction.
     if candle_time <= int(state.get("last_candle", 0)):
-        log("No new closed 5m candle. Confirmation unchanged.")
-        return current, False
+        log("No new closed 5m candle.")
+        if candidate == current:
+            return current, False
+        return "WAIT", False
 
     state["last_candle"] = candle_time
+
+    if candidate == "WAIT":
+        state["pending_signal"] = "WAIT"
+        state["pending_count"] = 0
+        return "WAIT", current != "WAIT"
 
     if candidate == current:
         state["pending_signal"] = "WAIT"
         state["pending_count"] = 0
         return current, False
 
-    if candidate == "WAIT":
-        state["pending_signal"] = "WAIT"
-        state["pending_count"] = 0
-        return current, False
-
     if state.get("pending_signal") == candidate:
-        state["pending_count"] = (
-            int(state.get("pending_count", 0)) + 1
-        )
+        state["pending_count"] = int(state.get("pending_count", 0)) + 1
     else:
         state["pending_signal"] = candidate
         state["pending_count"] = 1
 
     required = INITIAL_CONFIRMATIONS
-
-    if current in ("LONG", "SHORT") and candidate != current:
+    if current in ("LONG", "SHORT"):
         required = REVERSAL_CONFIRMATIONS
 
-    log(
-        f"Confirmation {candidate}: "
-        f"{state['pending_count']}/{required}"
-    )
+    log(f"Confirmation {candidate}: {state['pending_count']}/{required}")
 
     if state["pending_count"] >= required:
         state["confirmed_signal"] = candidate
@@ -824,7 +822,9 @@ def confirm_signal(state, candidate, candle_time):
         state["pending_count"] = 0
         return candidate, True
 
-    return current, False
+    # While a reversal is being confirmed, explicitly tell the user
+    # to wait instead of repeating the old buy/sell instruction.
+    return "WAIT", False
 
 
 # =========================================================
@@ -833,12 +833,10 @@ def confirm_signal(state, candidate, candle_time):
 
 def signal_label(signal):
     if signal == "LONG":
-        return "🟢 خرید / LONG"
-
+        return "🟢 خرید (لانگ)"
     if signal == "SHORT":
-        return "🔴 فروش / SHORT"
-
-    return "⚪ صبر کن / WAIT"
+        return "🔴 فروش (شرت)"
+    return "⚪ صبر کن"
 
 
 def make_report(
@@ -854,119 +852,81 @@ def make_report(
     state,
     changed
 ):
-    lines = [
-        "🐋 BTC INTELLIGENCE V4",
-        "━━━━━━━━━━━━━━━━━━",
-        f"🕒 {utc_now()}",
-        f"💰 قیمت BTC: {fmt_price(price)} USDT",
-        "",
-        "🎯 تصمیم نهایی:",
-        signal_label(final_signal),
-        "",
-        f"🔎 سیگنال خام ۵ دقیقه: {signal_label(candidate)}",
-        f"📌 دلیل: {reason}",
-        "",
-        "📊 وضعیت تایم‌فریم‌ها:",
-    ]
+    master = timeframes["5m"]
 
     labels = {
-        "5m": "۵ دقیقه - فرمانده اصلی",
-        "15m": "۱۵ دقیقه - تأیید",
-        "1h": "۱ ساعت - تأیید",
-        "4h": "۴ ساعت - تأیید",
+        "5m": "۵ دقیقه",
+        "15m": "۱۵ دقیقه",
+        "1h": "۱ ساعت",
+        "4h": "۴ ساعت",
     }
+
+    lines = [
+        "🐋 تحلیل هوشمند بیت‌کوین",
+        "━━━━━━━━━━━━━━━━━━",
+        f"🕒 {utc_now()}",
+        f"💰 قیمت: {fmt_price(price)} تتر",
+        "",
+        f"🎯 تصمیم: {signal_label(final_signal)}",
+        f"📌 وضعیت خام بازار: {signal_label(candidate)}",
+        f"🔎 دلیل اصلی: {reason}",
+        "",
+        "📊 جهت روند:",
+    ]
 
     for interval in TIMEFRAMES:
         item = timeframes[interval]
-
         lines.append(
             f"{labels[interval]}: {item['trend_text']} "
-            f"| EMA12: {item['fast_ema']:.2f} "
-            f"| EMA25: {item['slow_ema']:.2f}"
+            f"(EMA12 {item['fast_ema']:.2f} / EMA25 {item['slow_ema']:.2f})"
         )
-
-    master = timeframes["5m"]
 
     lines.extend([
         "",
-        "📍 سطوح ۵ دقیقه:",
-        (
-            f"آخرین سقف نوسانی: {fmt_price(master['swing_high'])}"
-        ),
-        (
-            f"آخرین کف نوسانی: {fmt_price(master['swing_low'])}"
-        ),
-        (
-            f"شکست سطح: {master['breakout']}"
-        ),
-        (
-            f"تقاطع EMA: {master['cross']}"
-        ),
-        (
-            f"RSI پنج دقیقه: "
-            f"{master['rsi']:.1f}"
-            if master["rsi"] is not None
-            else "RSI پنج دقیقه: ناموجود"
-        ),
+        "📍 داده‌های مهم ۵ دقیقه:",
+        f"RSI: {master['rsi']:.1f}" if master["rsi"] is not None else "RSI: ناموجود",
+        f"شکست سطح: {'صعودی' if master['breakout'] == 'UP' else 'نزولی' if master['breakout'] == 'DOWN' else 'ندارد'}",
+        f"سقف نوسانی: {fmt_price(master['swing_high'])}",
+        f"کف نوسانی: {fmt_price(master['swing_low'])}",
         "",
-        "📚 اطلاعات Bitget Futures:",
-        f"Funding: {fmt_percent(bitget['funding'], 5)}",
+        "🐋 جریان معاملات فیوچرز:",
+        f"نرخ تأمین مالی: {fmt_percent(bitget['funding'], 5)}",
+        f"تغییر موقعیت‌های باز: {fmt_percent(bitget['oi_change'])}",
         (
-            f"Open Interest: {bitget['open_interest']:,.4f}"
-            if bitget["open_interest"] is not None
-            else "Open Interest: دریافت نشد"
-        ),
-        f"تغییر OI پنج دقیقه: {fmt_percent(bitget['oi_change'])}",
-        (
-            f"نسبت خرید ۱۰۰ معامله اخیر: "
-            f"{bitget['taker_ratio'] * 100:.1f}%"
+            f"نسبت خرید معاملات اخیر: {bitget['taker_ratio'] * 100:.1f}%"
             if bitget["taker_ratio"] is not None
-            else "نسبت خرید معاملات اخیر: دریافت نشد"
+            else "نسبت خرید معاملات اخیر: ناموجود"
         ),
         "",
-        "🌐 شرایط کلی بازار:",
+        "🌐 وضعیت کلی بازار:",
         (
-            f"Fear & Greed: {fear_greed:.0f}/100"
+            f"ترس و طمع: {fear_greed:.0f} از ۱۰۰"
             if fear_greed is not None
-            else "Fear & Greed: دریافت نشد"
+            else "ترس و طمع: ناموجود"
         ),
         (
-            f"تغییر ارزش بازار ۲۴ ساعت: {market_change:+.2f}%"
+            f"تغییر ارزش کل بازار در ۲۴ ساعت: {market_change:+.2f}%"
             if market_change is not None
-            else "تغییر ارزش بازار: دریافت نشد"
+            else "تغییر ارزش کل بازار: ناموجود"
         ),
     ])
 
     if state.get("pending_signal") in ("LONG", "SHORT"):
-        required = INITIAL_CONFIRMATIONS
-
-        if state.get("confirmed_signal") in ("LONG", "SHORT"):
-            required = REVERSAL_CONFIRMATIONS
-
-        lines.extend([
-            "",
-            f"⏳ تأیید سیگنال: "
-            f"{state['pending_count']}/{required} کندل بسته‌شده",
-        ])
+        required = REVERSAL_CONFIRMATIONS if state.get("confirmed_signal") in ("LONG", "SHORT") else INITIAL_CONFIRMATIONS
+        lines.append(
+            f"⏳ تأیید سیگنال: {state['pending_count']} از {required} کندل بسته‌شده"
+        )
 
     if changed:
-        lines.append("")
-        lines.append("🔔 تصمیم تأییدشده تغییر کرده است.")
-
-    if timeframes["4h"]["direction"] in ("LONG", "SHORT"):
-        if timeframes["4h"]["direction"] != candidate:
-            lines.append(
-                "⚠️ هشدار: روند ۴ ساعته با سیگنال خام ۵ دقیقه هم‌جهت نیست."
-            )
+        lines.append("🔔 تصمیم نهایی تغییر کرد.")
 
     lines.extend([
         "",
-        "🛡️ ضد تغییر جهت سریع فعال است.",
-        "⚠️ تحلیل الگوریتمی است؛ تضمین سود یا سفارش خودکار نیست.",
+        "🛡️ تغییر جهت فقط پس از تأیید چند کندل انجام می‌شود.",
+        "⚠️ این تحلیل سیگنال کمکی است؛ تضمین سود یا اجرای خودکار معامله نیست.",
     ])
 
     return "\n".join(lines)
-
 
 # =========================================================
 # MAIN
