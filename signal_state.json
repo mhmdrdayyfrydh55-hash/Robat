@@ -1,12 +1,13 @@
 {
-  "last_candle": 1798045800000,
+  "last_candle": 1798047000000,
   "pending_signal": "WAIT",
   "pending_count": 0,
-  "confirmed_signal": "LONG",
+  "confirmed_signal": "WAIT",
   "last_sent_signal": "LONG",
   "last_sent_time": 1798045233,
   "active_trade": null,
   "last_entry_candle": 1797961500000,
   "last_report_key": "1798016400000|NEUTRAL|False|0|False|False",
-  "last_monitor_candle": 1797969000000
+  "last_monitor_candle": 1797969000000,
+  "previous_direction": "LONG"
 }
