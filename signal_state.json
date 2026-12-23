@@ -1,8 +1,8 @@
 {
-  "last_candle": 1798020900000,
-  "pending_signal": "LONG",
-  "pending_count": 1,
-  "confirmed_signal": "WAIT",
+  "last_candle": 1798021500000,
+  "pending_signal": "WAIT",
+  "pending_count": 0,
+  "confirmed_signal": "LONG",
   "last_sent_signal": "WAIT",
   "last_sent_time": 1798020373,
   "active_trade": null,
