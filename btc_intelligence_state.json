@@ -1,0 +1,12 @@
+{
+  "signal": "NEUTRAL",
+  "pending": "",
+  "pending_count": 0,
+  "pending_candle": 1798019100000,
+  "last_change": 0,
+  "last_report": 1798019430,
+  "last_report_signal": "NEUTRAL",
+  "last_oi": null,
+  "last_price": null,
+  "last_processed_candle": 1798019100000
+}
