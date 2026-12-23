@@ -1,7 +1,7 @@
 {
-  "last_candle": 1798036500000,
+  "last_candle": 1798039200000,
   "pending_signal": "SHORT",
-  "pending_count": 1,
+  "pending_count": 2,
   "confirmed_signal": "LONG",
   "last_sent_signal": "LONG",
   "last_sent_time": 1798023106,
