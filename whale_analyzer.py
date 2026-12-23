@@ -110,7 +110,7 @@ def telegram_send(message):
         "disable_web_page_preview": True,
         "reply_markup": {
             "keyboard": [
-                [{"text": "📊 تحلیل فوری"}]
+                [{"text": "اجرای تحلیل 🚀"}]
             ],
             "resize_keyboard": True,
             "is_persistent": True,
@@ -705,7 +705,7 @@ def telegram_manual_request(state):
             button_pressed = (message.get("text") or "").strip()
             if str(chat.get("id", "")) == str(CHAT_ID) and (
                 command in ("/analyze", "/analysis")
-                or button_pressed == "📊 تحلیل فوری"
+                or button_pressed == "اجرای تحلیل 🚀"
             ):
                 requested = True
 
