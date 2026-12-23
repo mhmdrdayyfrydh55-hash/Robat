@@ -668,6 +668,43 @@ def build_candidate(timeframes):
 # GITHUB STATE
 # =========================================================
 
+def telegram_manual_request(state):
+    """Check for an owner-sent /analyze command in Telegram."""
+    offset = int(state.get("telegram_update_offset", 0))
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
+    try:
+        response = SESSION.get(
+            url,
+            params={"offset": offset, "limit": 100, "timeout": 0},
+            timeout=10
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not payload.get("ok"):
+            log("Telegram getUpdates returned not-ok.")
+            return False
+
+        requested = False
+        for update in payload.get("result", []):
+            state["telegram_update_offset"] = max(
+                int(state.get("telegram_update_offset", 0)),
+                int(update.get("update_id", 0)) + 1
+            )
+            message = update.get("message") or update.get("edited_message") or {}
+            chat = message.get("chat") or {}
+            words = (message.get("text") or "").strip().split()
+            command = words[0].split("@")[0].lower() if words else ""
+            if str(chat.get("id", "")) == str(CHAT_ID) and command in ("/analyze", "/analysis"):
+                requested = True
+
+        if requested:
+            log("Telegram manual analysis requested.")
+        return requested
+    except requests.RequestException as exc:
+        log(f"Telegram command check failed: {exc}")
+        return False
+
+
 def github_headers():
     if not GITHUB_TOKEN:
         raise RuntimeError("GITHUB_TOKEN is missing.")
@@ -698,6 +735,7 @@ def load_state():
         "last_candle": 0,
         "last_sent_signal": "",
         "last_sent_time": 0,
+        "telegram_update_offset": 0,
     }
 
     response = SESSION.get(
@@ -979,6 +1017,7 @@ def main():
     market_change = get_market_change()
 
     state = load_state()
+    manual_requested = telegram_manual_request(state)
     previous_signal = state.get("confirmed_signal", "WAIT")
 
     candle_time = timeframes["5m"]["last_candle_time"]
@@ -1003,7 +1042,7 @@ def main():
         final_signal != state.get("last_sent_signal", "")
     )
 
-    should_send = signal_needs_delivery or periodic_due
+    should_send = manual_requested or signal_needs_delivery or periodic_due
 
     report = make_report(
         price,
@@ -1033,6 +1072,7 @@ def main():
         save_state(state)
 
     else:
+        save_state(state)
         log("Telegram: No change and periodic report is not due.")
 
 
