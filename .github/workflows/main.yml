@@ -1,4 +1,4 @@
-name: BTC Intelligence 5M
+name: BTC Intelligence 5M V3
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: btc-intelligence
+  group: btc-intelligence-v3
   cancel-in-progress: false
 
 jobs:
