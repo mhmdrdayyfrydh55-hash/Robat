@@ -902,8 +902,14 @@ def make_report(
             if bitget["taker_ratio"] is not None
             else "نسبت خرید معاملات اخیر: ناموجود"
         ),
+    ])
+
+    # Keep the three market-context items in a separate footer,
+    # visually apart from the main BTC analysis.
+    footer = [
         "",
-        "🌐 وضعیت کلی بازار:",
+        "━━━━━━━━━━━━━━━━━━",
+        "📌 اطلاعات تکمیلی بازار",
         (
             f"ترس و طمع: {fear_greed:.0f} از ۱۰۰"
             if fear_greed is not None
@@ -914,16 +920,22 @@ def make_report(
             if market_change is not None
             else "تغییر ارزش کل بازار: ناموجود"
         ),
-    ])
+    ]
 
     if state.get("pending_signal") in ("LONG", "SHORT"):
         required = REVERSAL_CONFIRMATIONS if state.get("confirmed_signal") in ("LONG", "SHORT") else INITIAL_CONFIRMATIONS
-        lines.append(
-            f"⏳ تأیید سیگنال: {state['pending_count']} از {required} کندل بسته‌شده"
+        footer.append(
+            f"وضعیت تأیید: {state['pending_count']} از {required} کندل بسته‌شده"
         )
+    elif final_signal in ("LONG", "SHORT"):
+        footer.append("وضعیت تأیید: سیگنال تأیید شده")
+    else:
+        footer.append("وضعیت تأیید: هنوز سیگنال ورود تأیید نشده")
 
     if changed:
-        lines.append("🔔 تصمیم نهایی تغییر کرد.")
+        footer.append("🔔 تصمیم نهایی تغییر کرد.")
+
+    lines.extend(footer)
 
     lines.extend([
         "",
