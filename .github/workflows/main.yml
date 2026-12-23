@@ -1,5 +1,5 @@
 
-name: BTC Signal Analyzer V8
+name: BTC Intelligence 5M
 
 on:
   schedule:
@@ -10,30 +10,31 @@ permissions:
   contents: write
 
 concurrency:
-  group: btc-signal-v8
+  group: btc-intelligence
   cancel-in-progress: false
 
 jobs:
   analyze:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install requirements
-        run: |
-          pip install requests
+      - name: Install
+        run: pip install -r requirements.txt
 
-      - name: Run BTC Analyzer
+      - name: Run Analyzer
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COINGECKO_DEMO_API_KEY: ${{ secrets.COINGECKO_DEMO_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
