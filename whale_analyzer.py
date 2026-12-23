@@ -692,6 +692,7 @@ def state_url():
 def load_state():
     default = {
         "confirmed_signal": "WAIT",
+        "previous_direction": "WAIT",
         "pending_signal": "WAIT",
         "pending_count": 0,
         "last_candle": 0,
@@ -782,10 +783,9 @@ def save_state(state):
 
 def confirm_signal(state, candidate, candle_time):
     current = state.get("confirmed_signal", "WAIT")
+    previous_direction = state.get("previous_direction", current)
 
-    # A closed candle can only be counted once. If the current
-    # candidate no longer agrees with the stored signal, do not
-    # keep displaying the old direction as an active instruction.
+    # Count each closed 5m candle only once.
     if candle_time <= int(state.get("last_candle", 0)):
         log("No new closed 5m candle.")
         if candidate == current:
@@ -794,12 +794,19 @@ def confirm_signal(state, candidate, candle_time):
 
     state["last_candle"] = candle_time
 
+    # If conditions become unclear, immediately stop showing an old
+    # buy/sell instruction. Keep the last direction only for reversal
+    # confirmation, not as the active decision.
     if candidate == "WAIT":
+        if current in ("LONG", "SHORT"):
+            state["previous_direction"] = current
+        state["confirmed_signal"] = "WAIT"
         state["pending_signal"] = "WAIT"
         state["pending_count"] = 0
         return "WAIT", current != "WAIT"
 
     if candidate == current:
+        state["previous_direction"] = candidate
         state["pending_signal"] = "WAIT"
         state["pending_count"] = 0
         return current, False
@@ -811,21 +818,19 @@ def confirm_signal(state, candidate, candle_time):
         state["pending_count"] = 1
 
     required = INITIAL_CONFIRMATIONS
-    if current in ("LONG", "SHORT"):
+    if previous_direction in ("LONG", "SHORT") and candidate != previous_direction:
         required = REVERSAL_CONFIRMATIONS
 
     log(f"Confirmation {candidate}: {state['pending_count']}/{required}")
 
     if state["pending_count"] >= required:
         state["confirmed_signal"] = candidate
+        state["previous_direction"] = candidate
         state["pending_signal"] = "WAIT"
         state["pending_count"] = 0
         return candidate, True
 
-    # While a reversal is being confirmed, explicitly tell the user
-    # to wait instead of repeating the old buy/sell instruction.
     return "WAIT", False
-
 
 # =========================================================
 # REPORT
