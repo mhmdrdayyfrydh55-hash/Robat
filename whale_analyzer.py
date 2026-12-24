@@ -414,7 +414,9 @@ def load_state():
     state = json.loads(decoded)
     if state.get("strategy_version") != "V7_15M":
         log("Resetting old 5m signal state for clean 15m start.")
-        return default_state()
+        fresh = default_state()
+        fresh["_sha"] = payload.get("sha")
+        return fresh
     for key, value in default_state().items():
         state.setdefault(key, value)
     state["_sha"] = payload.get("sha")
