@@ -15,7 +15,7 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 SYMBOL = "BTCUSDT"
 TIMEOUT = 12
 MIN_VENUES = 3
-MIN_COMMON_SECONDS = 15
+MIN_COMMON_SECONDS = 3
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "BTC-Futures-Global-Flow/1.0", "Accept": "application/json"})
 
@@ -124,7 +124,11 @@ def fetch_gate():
         signed_size = float(row["size"])
         ts = row.get("create_time_ms")
         if ts is None:
-            ts = int(float(row["create_time"]) * 1000)
+            ts = row["create_time"]
+        ts = int(float(ts))
+        # Gate.io may expose create_time_ms as a seconds-scale epoch in some responses.
+        if ts < 100_000_000_000:
+            ts *= 1000
         normalized.append({
             "ts": int(ts), "price": row["price"],
             "qty": abs(signed_size) * multiplier,
