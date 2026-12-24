@@ -1168,9 +1168,14 @@ def simulate_strategy_family(candles, kind, params):
                 exit_price, reason, actual_exit_i = target, "target", k
                 break
         net = net_return(side, entry, exit_price)
+        slipped_entry = entry * (1.0 + SLIPPAGE_PER_SIDE) if side == "LONG" else entry * (1.0 - SLIPPAGE_PER_SIDE)
+        slipped_exit = exit_price * (1.0 - SLIPPAGE_PER_SIDE) if side == "LONG" else exit_price * (1.0 + SLIPPAGE_PER_SIDE)
+        gross_after_slippage = (slipped_exit / slipped_entry - 1.0) if side == "LONG" else ((slipped_entry - slipped_exit) / slipped_entry)
+        fee_paid = FEE_PER_SIDE * (1.0 + slipped_exit / slipped_entry)
         trades.append({
             "signal": side, "entry_time": candles[entry_i]["time"],
             "exit_time": candles[actual_exit_i]["time"], "net": net,
+            "gross_after_slippage": gross_after_slippage, "fee_paid": fee_paid,
             "reason": reason, "kind": kind,
         })
         i = actual_exit_i + 1
@@ -1238,8 +1243,11 @@ def research_strategy_zoo(candles):
         m = _trade_metrics(family_oos)
         print(
             f"  جمع خارج‌نمونه {family}: n={m['n']} win={m['win']*100:.1f}% "
-            f"avg={m['avg']*100:+.3f}% compound={m['compound']*100:+.2f}% "
-            f"DD={m['dd']*100:.2f}% PF={m['pf']:.2f} max_loss_streak={m['max_loss_streak']}"
+            f"net_avg={m['avg']*100:+.3f}% gross_after_slip_avg="
+            f"{(sum(t.get('gross_after_slippage', 0.0) for t in family_oos) / len(family_oos) * 100) if family_oos else 0.0:+.3f}% "
+            f"avg_fee={(sum(t.get('fee_paid', 0.0) for t in family_oos) / len(family_oos) * 100) if family_oos else 0.0:.3f}% "
+            f"compound={m['compound']*100:+.2f}% DD={m['dd']*100:.2f}% "
+            f"PF={m['pf']:.2f} max_loss_streak={m['max_loss_streak']}"
         )
     ranked = sorted(
         (( _trade_metrics(v)["avg"], k, _trade_metrics(v)) for k, v in all_oos.items()),
