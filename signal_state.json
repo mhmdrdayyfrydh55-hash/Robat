@@ -3,7 +3,7 @@
   "previous_direction": "WAIT",
   "pending_signal": "WAIT",
   "pending_count": 0,
-  "last_candle": 1798142400000,
+  "last_candle": 1798143300000,
   "last_sent_signal": "WAIT",
   "last_sent_time": 1798143922,
   "telegram_update_offset": 647206529,
