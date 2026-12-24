@@ -104,10 +104,11 @@ def net_return(signal, raw_entry, raw_exit):
     return gross - fee_cost
 
 
-def simulate(candles, horizon, min_score=3, min_gap=2):
+def simulate(candles, horizon, min_score=3, min_gap=2, follow_through=False):
     state = detector.default_state()
     trades = []
     position = None
+    pending_entry = None
     equity = 1.0
     peak_equity = 1.0
     max_drawdown = 0.0
@@ -145,7 +146,38 @@ def simulate(candles, horizon, min_score=3, min_gap=2):
                 skipped_while_in_position += 1
             continue
 
+        # Optional research variant: after the original signal, require the
+        # NEXT closed 15m candle to continue in that direction. If confirmed,
+        # enter at the following candle open (no same-candle look-ahead).
+        if follow_through and pending_entry is not None:
+            pending = pending_entry
+            pending_entry = None
+            continued = (
+                candles[i]["close"] > pending["reference_close"]
+                if pending["signal"] == "LONG"
+                else candles[i]["close"] < pending["reference_close"]
+            )
+            if continued:
+                entry_index = i + 1
+                exit_index = entry_index + horizon - 1
+                if exit_index < len(candles):
+                    position = {
+                        "signal": pending["signal"],
+                        "entry_index": entry_index,
+                        "exit_index": exit_index,
+                        "entry": candles[entry_index]["open"],
+                        "entry_time": candles[entry_index]["time"],
+                    }
+            continue
+
         if signal not in ("LONG", "SHORT") or not changed:
+            continue
+
+        if follow_through:
+            pending_entry = {
+                "signal": signal,
+                "reference_close": candles[i]["close"],
+            }
             continue
 
         entry_index = i + 1
@@ -165,8 +197,8 @@ def simulate(candles, horizon, min_score=3, min_gap=2):
     return trades, max_drawdown, skipped_while_in_position
 
 
-def report(candles, horizon, label='کل داده', min_score=3, min_gap=2):
-    trades, max_dd, skipped = simulate(candles, horizon, min_score=min_score, min_gap=min_gap)
+def report(candles, horizon, label='کل داده', min_score=3, min_gap=2, follow_through=False):
+    trades, max_dd, skipped = simulate(candles, horizon, min_score=min_score, min_gap=min_gap, follow_through=follow_through)
     if not trades:
         print(f"{label} | {horizon * 15:>2}m | معامله کامل‌شده‌ای وجود ندارد")
         return
@@ -343,6 +375,13 @@ def main():
     print("--- بخش پایانی ۳۰٪ (خارج از نمونه زمانی) ---")
     for horizon in HORIZONS:
         report(test, horizon, "۳۰٪ آخر")
+    print("--- آزمون فیلتر تأیید ادامه حرکت؛ فقط پژوهشی، بدون تغییر سیگنال زنده ---")
+    print("قانون: پس از نامزد خرید/فروش، کندل ۱۵ دقیقه بعد باید در همان جهت بسته شود؛ ورود در بازشدن کندل بعدی.")
+    for horizon in HORIZONS:
+        report(train, horizon, "آموزش با تأیید ادامه", follow_through=True)
+    print("--- نتیجه فیلتر تأیید ادامه روی ۳۰٪ خارج از نمونه ---")
+    for horizon in HORIZONS:
+        report(test, horizon, "آزمون با تأیید ادامه", follow_through=True)
     print("--- انتخاب آستانه فقط با ۷۰٪ اول؛ آزمون روی ۳۰٪ پایانی ---")
     threshold_grid = ((3, 2), (4, 2), (4, 3), (5, 2), (5, 3), (6, 3))
     candidates = []
