@@ -190,7 +190,7 @@ def get_microstructure(price, closed_candle_start_ms):
 
 def get_market():
     raw = get_json(f"{BINANCE_BASE}/api/v3/klines", {
-        "symbol": SYMBOL, "interval": "15m", "limit": 160
+        "symbol": SYMBOL, "interval": "15m", "limit": 400
     })
     if not isinstance(raw, list) or len(raw) < 70:
         raise RuntimeError("داده کندل ۱۵ دقیقه کافی نیست")
@@ -222,6 +222,56 @@ def get_market():
         raise RuntimeError("قیمت لحظه‌ای بیت‌کوین دریافت نشد")
     context = get_microstructure(price, candles[-1]["time"])
     return candles, price, context
+
+
+def aggregate_closed_candles(candles, group_size):
+    """Aggregate only complete, time-aligned groups of closed 15m candles."""
+    bucket_ms = group_size * 15 * 60 * 1000
+    groups = {}
+    for candle in candles:
+        bucket = (int(candle["time"]) // bucket_ms) * bucket_ms
+        groups.setdefault(bucket, []).append(candle)
+    aggregated = []
+    step = 15 * 60 * 1000
+    for start in sorted(groups):
+        group = sorted(groups[start], key=lambda item: item["time"])
+        if len(group) != group_size:
+            continue
+        if any(int(item["time"]) != start + index * step
+               for index, item in enumerate(group)):
+            continue
+        aggregated.append({
+            "time": start,
+            "open": group[0]["open"],
+            "high": max(item["high"] for item in group),
+            "low": min(item["low"] for item in group),
+            "close": group[-1]["close"],
+            "volume": sum(item["volume"] for item in group),
+            "taker_buy": sum(item["taker_buy"] for item in group),
+        })
+    return aggregated
+
+
+def get_higher_timeframe_trend(candles):
+    """Use only fully closed 1h and 4h bars derived from closed 15m data."""
+    hourly = aggregate_closed_candles(candles, 4)
+    four_hour = aggregate_closed_candles(candles, 16)
+    if len(hourly) < 55 or len(four_hour) < 21:
+        return {"direction": "MIXED", "hourly": len(hourly), "four_hour": len(four_hour)}
+    h1_closes = [item["close"] for item in hourly]
+    h4_closes = [item["close"] for item in four_hour]
+    h1_fast = ema(h1_closes, 20)
+    h1_slow = ema(h1_closes, 50)
+    h4_ema = ema(h4_closes, 20)
+    if h1_fast is None or h1_slow is None or h4_ema is None:
+        direction = "MIXED"
+    elif h1_fast > h1_slow and h4_closes[-1] > h4_ema:
+        direction = "UP"
+    elif h1_fast < h1_slow and h4_closes[-1] < h4_ema:
+        direction = "DOWN"
+    else:
+        direction = "MIXED"
+    return {"direction": direction, "hourly": len(hourly), "four_hour": len(four_hour)}
 
 
 def analyze_traps(candles, context=None, min_score=3, min_gap=2):
@@ -435,8 +485,18 @@ def analyze_traps(candles, context=None, min_score=3, min_gap=2):
         candidate = "WAIT"
         reasons = ["هر دو سمت نقدینگی زده شده؛ تا روشن‌شدن جهت صبر کن"]
 
+    # Do not take a 15m setup against the aligned 1h + 4h market regime.
+    higher_trend = get_higher_timeframe_trend(candles)
+    if candidate == "LONG" and higher_trend["direction"] != "UP":
+        candidate = "WAIT"
+        reasons = ["جهت ۱ساعته و ۴ساعته خرید را تأیید نمی‌کند؛ ورود متوقف شد"]
+    elif candidate == "SHORT" and higher_trend["direction"] != "DOWN":
+        candidate = "WAIT"
+        reasons = ["جهت ۱ساعته و ۴ساعته فروش را تأیید نمی‌کند؛ ورود متوقف شد"]
+
     return {
         "candidate": candidate,
+        "higher_timeframe_trend": higher_trend["direction"],
         "reasons": reasons,
         "trap": trap_text,
         "long_score": long_score,
