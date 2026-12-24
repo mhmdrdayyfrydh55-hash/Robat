@@ -229,6 +229,72 @@ def get_microstructure(price, closed_candle_start_ms):
     return context
 
 
+def ichimoku_midpoint(highs, lows, period):
+    if len(highs) < period or len(lows) < period:
+        return None
+    return (max(highs[-period:]) + min(lows[-period:])) / 2.0
+
+
+def fetch_ichimoku_timeframe(interval, label):
+    """Ichimoku from native Binance candles; use closed bars only."""
+    raw = get_json(f"{BINANCE_BASE}/api/v3/klines", {
+        "symbol": SYMBOL, "interval": interval, "limit": 140
+    })
+    if not isinstance(raw, list) or len(raw) < 80:
+        raise RuntimeError(f"کندل کافی برای ایچیموکو {label} نیست")
+    rows = raw[:-1]  # discard the still-forming candle
+    highs = [safe_float(row[2]) for row in rows]
+    lows = [safe_float(row[3]) for row in rows]
+    closes = [safe_float(row[4]) for row in rows]
+    if any(v is None for v in highs + lows + closes):
+        raise RuntimeError(f"داده نامعتبر ایچیموکو {label}")
+    tenkan = ichimoku_midpoint(highs, lows, 9)
+    kijun = ichimoku_midpoint(highs, lows, 26)
+    span_b_projected = ichimoku_midpoint(highs, lows, 52)
+    span_a_projected = (tenkan + kijun) / 2.0 if tenkan is not None and kijun is not None else None
+
+    # Cloud visible at the current candle is based on values calculated 26 bars earlier.
+    idx = len(rows) - 1 - 26
+    if idx < 51:
+        raise RuntimeError(f"تاریخچه هم‌تراز ابر ایچیموکو {label} کافی نیست")
+    past_tenkan = ichimoku_midpoint(highs[:idx + 1], lows[:idx + 1], 9)
+    past_kijun = ichimoku_midpoint(highs[:idx + 1], lows[:idx + 1], 26)
+    cloud_a = (past_tenkan + past_kijun) / 2.0 if past_tenkan is not None and past_kijun is not None else None
+    cloud_b = ichimoku_midpoint(highs[:idx + 1], lows[:idx + 1], 52)
+    price = closes[-1]
+    cloud_top = max(cloud_a, cloud_b)
+    cloud_bottom = min(cloud_a, cloud_b)
+    if price > cloud_top and tenkan > kijun:
+        status = "صعودی"
+        setup = "نامزد خرید"
+    elif price < cloud_bottom and tenkan < kijun:
+        status = "نزولی"
+        setup = "نامزد فروش"
+    else:
+        status = "خنثی"
+        setup = "صبر"
+    return {
+        "timeframe": label, "status": status, "setup": setup,
+        "price": price, "tenkan": tenkan, "kijun": kijun,
+        "cloud_top": cloud_top, "cloud_bottom": cloud_bottom,
+        "future_a": span_a_projected, "future_b": span_b_projected,
+        "candle_time": int(rows[-1][0]),
+    }
+
+
+def get_ichimoku_multi():
+    results = {}
+    for interval, label in (("5m", "۵ دقیقه"), ("15m", "۱۵ دقیقه"),
+                            ("1h", "۱ ساعت"), ("4h", "۴ ساعت")):
+        try:
+            results[label] = fetch_ichimoku_timeframe(interval, label)
+        except (requests.RequestException, RuntimeError, ValueError, TypeError) as exc:
+            log(f"ایچیموکو {label} در دسترس نیست: {exc}")
+            results[label] = {"timeframe": label, "status": "ناموجود",
+                              "setup": "داده کافی/در دسترس نیست"}
+    return results
+
+
 def get_market():
     raw = get_json(f"{BINANCE_BASE}/api/v3/klines", {
         "symbol": SYMBOL, "interval": "15m", "limit": 400
@@ -851,6 +917,18 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
         "",
         "🔎 دلایل تصمیم:",
     ]
+    ichi = analysis.get("ichimoku") or {}
+    lines.extend(["", "☁️ تحلیل ایچیموکو (۹،۲۶،۵۲) — فقط کندل بسته‌شده:"])
+    for tf in ("۵ دقیقه", "۱۵ دقیقه", "۱ ساعت", "۴ ساعت"):
+        item = ichi.get(tf) or {"status": "ناموجود", "setup": "داده نیست"}
+        lines.append(
+            f"• {tf}: {item.get('status', 'ناموجود')} | "
+            f"{item.get('setup', 'نامشخص')} | "
+            f"تنکان: {number(item.get('tenkan'), 2)} | "
+            f"کیجون: {number(item.get('kijun'), 2)} | "
+            f"ابر: {number(item.get('cloud_bottom'), 2)} تا {number(item.get('cloud_top'), 2)}"
+        )
+    lines.append("⚠️ وضعیت ایچیموکو به‌تنهایی سیگنال قطعی یا اجرای معامله نیست.")
     lines.append("دلایل نامزد خام:")
     lines.extend(f"• {reason}" for reason in raw_reasons[:3])
     lines.append("وضعیت ایمنی:")
@@ -912,6 +990,7 @@ def main():
 
     candles, price, context = get_market()
     analysis = analyze_traps(candles, context)
+    analysis["ichimoku"] = get_ichimoku_multi()
     analysis["coingecko_price_usd"] = context.get("coingecko_price_usd")
     analysis["coingecko_vs_binance_pct"] = context.get("coingecko_vs_binance_pct")
     analysis["raw_candidate"] = analysis["candidate"]
