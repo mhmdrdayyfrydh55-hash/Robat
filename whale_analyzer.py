@@ -685,8 +685,14 @@ def signal_label(signal):
 
 
 def make_report(price, analysis, final_signal, changed, intrabar=None):
-    """Send only the actionable three-way decision; hide all diagnostic details."""
-    return signal_label(final_signal)
+    """Show the three allowed choices together, then the final decision."""
+    return "\\n".join([
+        "🟢 خرید",
+        "🔴 فروش",
+        "⚪ صبر کن",
+        "",
+        f"🎯 تصمیم نهایی ربات: {signal_label(final_signal)}",
+    ])
 
 
 def telegram_send(message):
