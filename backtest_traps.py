@@ -1220,15 +1220,31 @@ def research_strategy_zoo(candles):
             # 250-bar warmup is included, but only trades entered after split count.
             test = candles[max(0, train_end - 250):test_end]
             candidates = []
-            for params in configs:
+            eligible = []
+            for config_no, params in enumerate(configs, 1):
                 trades = simulate_strategy_family(train, family, params)
                 stats = _trade_metrics(trades)
-                if stats["n"] >= 25 and stats["avg"] > 0 and stats["pf"] >= 1.10:
+                print(
+                    f"    config {config_no}: train n={stats['n']} "
+                    f"avg={stats['avg']*100:+.3f}% PF={stats['pf']:.2f} "
+                    f"win={stats['win']*100:.1f}%"
+                )
+                if stats["n"] >= 25:
                     candidates.append((stats["avg"], params, stats))
+                if stats["n"] >= 25 and stats["avg"] > 0 and stats["pf"] >= 1.10:
+                    eligible.append((stats["avg"], params, stats))
+            # For diagnosis, test the best training-only configuration even
+            # when it is losing. This does NOT relax the acceptance criteria.
             if not candidates:
-                print(f"  fold {fold_no}: آموزش هیچ پیکربندی با n>=25، میانگین مثبت و PF>=1.10 پیدا نکرد؛ رد.")
+                print(f"  fold {fold_no}: همه پیکربندی‌ها کمتر از ۲۵ معامله داشتند؛ OOS غیرقابل ارزیابی.")
                 continue
-            _, selected, train_stats = max(candidates, key=lambda x: x[0])
+            if eligible:
+                _, selected, train_stats = max(eligible, key=lambda x: x[0])
+                selection_status = "قبول اولیه"
+            else:
+                _, selected, train_stats = max(candidates, key=lambda x: x[0])
+                selection_status = "بهترینِ ضعیف؛ رد معیار آموزش"
+            print(f"  fold {fold_no}: انتخاب تشخیصی={selection_status}")
             out = simulate_strategy_family(test, family, selected)
             split_time = candles[train_end]["time"]
             out = [t for t in out if t["entry_time"] >= split_time]
