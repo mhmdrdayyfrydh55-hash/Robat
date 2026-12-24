@@ -89,12 +89,17 @@ def get_microstructure(price):
     trades = []
     next_params = {"symbol": SYMBOL, "startTime": cutoff_ms, "limit": 1000}
     trade_window_complete = False
-    for page in range(20):
+    for page in range(100):
         batch = optional_json(f"{BINANCE_BASE}/api/v3/aggTrades", next_params)
         if not isinstance(batch, list) or not batch:
             trade_window_complete = bool(trades)
             break
         trades.extend(batch)
+        # Reaching the present edge of the requested window completes the
+        # pagination even when the final page contains exactly 1000 records.
+        if int(batch[-1].get("T", 0)) >= int(time.time() * 1000) - 90_000:
+            trade_window_complete = True
+            break
         if len(batch) < 1000:
             trade_window_complete = True
             break
