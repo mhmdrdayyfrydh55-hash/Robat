@@ -1,11 +1,15 @@
+import os
 import time
 from datetime import datetime, timezone
+
 import whale_analyzer as detector
 
-DAYS = 30
+DAYS = int(os.getenv("BACKTEST_DAYS", "30"))
 LIMIT = 1000
-FEE_ROUND_TRIP = 0.001  # conservative placeholder: 0.10% total, adjust to actual KCEX fees
-HORIZONS = (1, 3, 6, 12)  # 5, 15, 30, 60 minutes
+# Set these to the actual KCEX account tier before relying on net results.
+FEE_PER_SIDE = float(os.getenv("FEE_PER_SIDE", "0.0005"))
+SLIPPAGE_PER_SIDE = float(os.getenv("SLIPPAGE_PER_SIDE", "0.0002"))
+HORIZONS = (1, 3, 6, 12)  # holding periods in 5-minute bars
 
 
 def fetch_history(days=DAYS):
@@ -17,7 +21,7 @@ def fetch_history(days=DAYS):
         batch = detector.get_json(
             f"{detector.BINANCE_BASE}/api/v3/klines",
             {"symbol": detector.SYMBOL, "interval": "5m",
-             "startTime": cursor, "endTime": end_ms, "limit": LIMIT}
+             "startTime": cursor, "endTime": end_ms, "limit": LIMIT},
         )
         if not batch:
             break
@@ -28,87 +32,143 @@ def fetch_history(days=DAYS):
         time.sleep(0.15)
 
     now_ms = int(time.time() * 1000)
-    candles = []
+    unique = {}
     for row in rows:
-        # Exclude any candle that had not closed at retrieval time.
+        # Only fully closed candles are eligible.
         if int(row[6]) >= now_ms:
             continue
-        candles.append({
+        unique[int(row[0])] = {
             "time": int(row[0]), "open": float(row[1]),
             "high": float(row[2]), "low": float(row[3]),
             "close": float(row[4]), "volume": float(row[5]),
             "taker_buy": float(row[9]),
-        })
-    # Deduplicate and sort.
-    unique = {c["time"]: c for c in candles}
+        }
     return [unique[k] for k in sorted(unique)]
 
 
-def simulate(candles):
-    state = detector.default_state()
-    entries = []
-    last_candle_time = 0
+def net_return(signal, raw_entry, raw_exit):
+    # Entry/exit slippage is adverse on both sides.
+    if signal == "LONG":
+        entry = raw_entry * (1.0 + SLIPPAGE_PER_SIDE)
+        exit_price = raw_exit * (1.0 - SLIPPAGE_PER_SIDE)
+        gross = exit_price / entry - 1.0
+    else:
+        entry = raw_entry * (1.0 - SLIPPAGE_PER_SIDE)
+        exit_price = raw_exit * (1.0 + SLIPPAGE_PER_SIDE)
+        gross = entry / exit_price - 1.0
+    # Approximate two-sided fees on notional; conservative fixed-rate model.
+    return gross - (2.0 * FEE_PER_SIDE)
 
-    # Start with 60 bars so every rolling window has adequate history.
+
+def simulate(candles, horizon):
+    state = detector.default_state()
+    trades = []
+    position = None
+    equity = 1.0
+    peak_equity = 1.0
+    max_drawdown = 0.0
+    skipped_while_in_position = 0
+
+    # Signal is computed using candle i only. Earliest possible fill is
+    # the OPEN of candle i+1, never the close of the signal candle.
     for i in range(60, len(candles)):
+        if position is not None and i == position["exit_index"]:
+            raw_exit = candles[i]["close"]
+            result = net_return(position["signal"], position["entry"], raw_exit)
+            equity *= (1.0 + result)
+            peak_equity = max(peak_equity, equity)
+            drawdown = (peak_equity - equity) / peak_equity if peak_equity else 0.0
+            max_drawdown = max(max_drawdown, drawdown)
+            trades.append({
+                "signal": position["signal"],
+                "entry_time": position["entry_time"],
+                "exit_time": candles[i]["time"],
+                "entry": position["entry"],
+                "exit": raw_exit,
+                "net": result,
+                "equity": equity,
+            })
+            position = None
+
         window = candles[max(0, i - 159):i + 1]
         analysis = detector.analyze_traps(window)
-        signal, changed = detector.confirm_signal(state, analysis["candidate"],
-                                                   analysis["candle_time"])
-        if analysis["candle_time"] == last_candle_time:
+        signal, changed = detector.confirm_signal(
+            state, analysis["candidate"], analysis["candle_time"]
+        )
+
+        if position is not None:
+            if signal in ("LONG", "SHORT") and changed:
+                skipped_while_in_position += 1
             continue
-        last_candle_time = analysis["candle_time"]
-        if signal in ("LONG", "SHORT") and changed:
-            entries.append({
-                "index": i, "time": candles[i]["time"],
-                "signal": signal, "entry": candles[i]["close"],
-            })
-    return entries
+
+        if signal not in ("LONG", "SHORT") or not changed:
+            continue
+
+        entry_index = i + 1
+        exit_index = entry_index + horizon - 1
+        if exit_index >= len(candles):
+            continue
+
+        position = {
+            "signal": signal,
+            "entry_index": entry_index,
+            "exit_index": exit_index,
+            "entry": candles[entry_index]["open"],
+            "entry_time": candles[entry_index]["time"],
+        }
+
+    # Do not force-close an unfinished trade at the end of the data.
+    return trades, max_drawdown, skipped_while_in_position
+
+
+def report(candles, horizon):
+    trades, max_dd, skipped = simulate(candles, horizon)
+    if not trades:
+        print(f"{horizon * 5:>2}m | معامله کامل‌شده‌ای وجود ندارد")
+        return
+
+    wins = [t for t in trades if t["net"] > 0]
+    losses = [t for t in trades if t["net"] <= 0]
+    net_sum = sum(t["net"] for t in trades)
+    avg_net = net_sum / len(trades)
+    gross_wins = sum(t["net"] for t in wins)
+    gross_losses = abs(sum(t["net"] for t in losses))
+    profit_factor = gross_wins / gross_losses if gross_losses else float("inf")
+    long_count = sum(t["signal"] == "LONG" for t in trades)
+    short_count = len(trades) - long_count
+    compounded = trades[-1]["equity"] - 1.0
+
+    print(
+        f"{horizon * 5:>2}m | n={len(trades):4d} | "
+        f"برد={len(wins)/len(trades)*100:5.1f}% | "
+        f"میانگین خالص={avg_net*100:+.3f}% | "
+        f"بازده مرکب={compounded*100:+.2f}% | "
+        f"افت سرمایه={max_dd*100:.2f}% | "
+        f"PF={profit_factor:.2f} | لانگ={long_count} شرت={short_count} | "
+        f"سیگنال ازدست‌رفته حین معامله={skipped}"
+    )
 
 
 def main():
-    print(f"BTC TRAP DETECTOR BACKTEST | {DAYS} days | 5m")
+    print(f"BTC TRAP DETECTOR | بک‌تست اصلاح‌شده | {DAYS} روز | کندل ۵ دقیقه")
     candles = fetch_history()
     if len(candles) < 500:
-        raise RuntimeError(f"Not enough historical candles: {len(candles)}")
-    entries = simulate(candles)
-    print(f"Data: {len(candles)} closed candles")
-    print(f"From: {datetime.fromtimestamp(candles[0]['time']/1000, timezone.utc)}")
-    print(f"To:   {datetime.fromtimestamp(candles[-1]['time']/1000, timezone.utc)}")
-    print(f"Signals: {len(entries)} (only confirmed changes to LONG/SHORT)")
-    print(f"Assumed round-trip fee: {FEE_ROUND_TRIP*100:.2f}%")
-    print("")
-
+        raise RuntimeError(f"کندل بسته‌شده کافی نیست: {len(candles)}")
+    print(f"تعداد کندل: {len(candles)}")
+    print(f"از: {datetime.fromtimestamp(candles[0]['time']/1000, timezone.utc)}")
+    print(f"تا: {datetime.fromtimestamp(candles[-1]['time']/1000, timezone.utc)}")
+    print(
+        f"کارمزد هر سمت={FEE_PER_SIDE*100:.3f}% | "
+        fلغزش فرضی هر سمت={SLIPPAGE_PER_SIDE*100:.3f}%"
+    )
+    print("ورود: بازشدن کندل بعد از سیگنال | یک معامله هم‌زمان | خروج: پایان افق ثابت")
+    print("--- نتایج ---")
     for horizon in HORIZONS:
-        completed = []
-        for trade in entries:
-            exit_i = trade["index"] + horizon
-            if exit_i >= len(candles):
-                continue
-            exit_price = candles[exit_i]["close"]
-            gross = (exit_price / trade["entry"] - 1.0)
-            if trade["signal"] == "SHORT":
-                gross = -gross
-            net = gross - FEE_ROUND_TRIP
-            completed.append(net)
-
-        if not completed:
-            print(f"{horizon*5:>2}m: no completed signals")
-            continue
-        wins = sum(1 for x in completed if x > 0)
-        avg = sum(completed) / len(completed)
-        total = sum(completed)
-        print(
-            f"{horizon*5:>2}m: n={len(completed):4d} | "
-            f"win={wins/len(completed)*100:5.1f}% | "
-            f"avg_net={avg*100:+.3f}% | "
-            f"sum_net={total*100:+.2f}%"
-        )
-
-    print("")
-    print("IMPORTANT: close-to-close paper test only; no order-book or real fills.")
-    print("No slippage model. Fee is an explicit placeholder, not a KCEX fee quote.")
-    print("This test does not prove future profitability.")
+        report(candles, horizon)
+    print("--- محدودیت‌ها ---")
+    print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش و لیکوییدیشن تاریخی ندارد.")
+    print("کارمزد و لغزش فرضی‌اند؛ قبل از تصمیم واقعی باید با هزینه واقعی حساب KCEX جایگزین شوند.")
+    print("این بک‌تست سود آینده را تضمین نمی‌کند و هنوز آزمون خارج از نمونه نیست.")
 
 
 if __name__ == "__main__":
