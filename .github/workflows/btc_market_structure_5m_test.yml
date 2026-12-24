@@ -1,0 +1,22 @@
+name: BTC Market Structure Test (5m)
+on:
+  push:
+    paths:
+      - "btc_market_structure_5m_test.py"
+      - ".github/workflows/btc_market_structure_5m_test.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install requests==2.32.5
+      - run: python -m py_compile btc_market_structure_5m_test.py
+      - name: Download full 5m history and run four fixed experiments
+        run: python -u btc_market_structure_5m_test.py
