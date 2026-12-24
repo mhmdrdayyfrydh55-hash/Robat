@@ -7,5 +7,6 @@
   "last_sent_signal": "WAIT",
   "last_sent_time": 1798136373,
   "telegram_update_offset": 647206529,
-  "strategy_version": "V7_15M"
+  "strategy_version": "V7_15M",
+  "last_intrabar_alert": "NONE"
 }
