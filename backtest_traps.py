@@ -9,7 +9,7 @@ LIMIT = 1000
 # Set these to the actual KCEX account tier before relying on net results.
 FEE_PER_SIDE = float(os.getenv("FEE_PER_SIDE", "0.0005"))
 SLIPPAGE_PER_SIDE = float(os.getenv("SLIPPAGE_PER_SIDE", "0.0002"))
-HORIZONS = (1, 3, 6, 12)  # holding periods in 5-minute bars
+HORIZONS = (1, 2, 4, 8)  # 15, 30, 60, 120 minutes
 
 
 def fetch_history(days=DAYS):
@@ -20,7 +20,7 @@ def fetch_history(days=DAYS):
     while cursor < end_ms:
         batch = detector.get_json(
             f"{detector.BINANCE_BASE}/api/v3/klines",
-            {"symbol": detector.SYMBOL, "interval": "5m",
+            {"symbol": detector.SYMBOL, "interval": "15m",
              "startTime": cursor, "endTime": end_ms, "limit": LIMIT},
         )
         if not batch:
@@ -124,7 +124,7 @@ def simulate(candles, horizon):
 def report(candles, horizon):
     trades, max_dd, skipped = simulate(candles, horizon)
     if not trades:
-        print(f"{horizon * 5:>2}m | معامله کامل‌شده‌ای وجود ندارد")
+        print(f"{horizon * 15:>2}m | معامله کامل‌شده‌ای وجود ندارد")
         return
 
     wins = [t for t in trades if t["net"] > 0]
@@ -150,7 +150,7 @@ def report(candles, horizon):
 
 
 def main():
-    print(f"BTC TRAP DETECTOR | بک‌تست اصلاح‌شده | {DAYS} روز | کندل ۵ دقیقه")
+    print(f"BTC TRAP DETECTOR | بک‌تست اصلاح‌شده | {DAYS} روز | کندل ۱۵ دقیقه")
     candles = fetch_history()
     if len(candles) < 500:
         raise RuntimeError(f"کندل بسته‌شده کافی نیست: {len(candles)}")
