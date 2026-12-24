@@ -7,10 +7,19 @@ on:
       - "whale_analyzer.py"
       - ".github/workflows/backtest.yml"
   workflow_dispatch:
+
+# Prevent stale or duplicate historical runs from consuming runner time.
+concurrency:
+  group: btc-trap-detector-backtest
+  cancel-in-progress: true
+
 jobs:
   backtest:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+      BACKTEST_DAYS: "180"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
