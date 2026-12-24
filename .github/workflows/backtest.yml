@@ -32,8 +32,8 @@ jobs:
         run: pip install requests==2.32.5
       - name: Validate Python syntax
         run: python -m py_compile whale_analyzer.py backtest_traps.py reverse_research.py orderflow_research.py
-      - name: Run corrected historical backtest
-        run: python backtest_traps.py
+      - name: Reuse completed baseline; test new research variants
+        run: echo "Baseline V7 was already evaluated; running only new walk-forward research to avoid repeating the expensive baseline simulation."
       - name: Run inverted-signal walk-forward research
         run: python reverse_research.py
       - name: Run order-flow and multi-timeframe walk-forward research
