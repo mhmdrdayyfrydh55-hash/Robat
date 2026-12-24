@@ -688,60 +688,84 @@ def validate_trend_pullback_engine():
 
 
 def research_trend_pullback(candles):
-    """Evaluate one fixed, predeclared rule on three sequential OOS windows."""
-    print("--- استراتژی مستقل: روند ۱ساعته/۴ساعته + پول‌بک و بازپس‌گیری EMA20 در ۱۵دقیقه ---")
-    boundaries = (0.55, 0.70, 0.85, 1.0)
+    """Walk-forward tune exits on training data only, then evaluate untouched next windows."""
+    print("--- پول‌بک روندی: انتخاب حدضرر/حدسود/زمان نگهداری فقط از آموزش ---")
+    folds = ((0.55, 0.70), (0.70, 0.85), (0.85, 1.00))
+    grid = [
+        (stop, reward, hold)
+        for stop in (1.4, 1.8)
+        for reward in (1.8, 2.4)
+        for hold in (24, 40)
+    ]
     all_oos = []
-    for fold in range(3):
-        start = int(len(candles) * boundaries[fold])
-        end = int(len(candles) * boundaries[fold + 1])
-        segment = candles[max(0, start - 600):end]
-        trades, dd = simulate_trend_pullback(segment)
-        start_time = candles[start]["time"]
-        trades = [t for t in trades if t["signal_time"] >= start_time]
-        if trades:
+    for fold_no, (train_fraction, test_fraction) in enumerate(folds, 1):
+        split = int(len(candles) * train_fraction)
+        end = int(len(candles) * test_fraction)
+        train = candles[:split]
+        test_start = max(0, split - 600)
+        test = candles[test_start:end]
+        candidates = []
+        print(f"--- بخش {fold_no}: آموزش تا {train_fraction*100:.0f}٪؛ آزمون بعدی ---")
+        for stop, reward, hold in grid:
+            trades, _ = simulate_trend_pullback(
+                train, stop_atr=stop, reward_r=reward, max_hold=hold
+            )
+            if len(trades) < 25:
+                continue
             wins = [t["net"] for t in trades if t["net"] > 0]
             losses = [t["net"] for t in trades if t["net"] <= 0]
             avg = sum(t["net"] for t in trades) / len(trades)
             pf = sum(wins) / abs(sum(losses)) if losses and sum(losses) else float("inf")
-            compound = 1.0
-            peak = 1.0
-            fold_dd = 0.0
-            for trade in trades:
-                compound *= 1.0 + trade["net"]
-                peak = max(peak, compound)
-                fold_dd = max(fold_dd, (peak - compound) / peak if peak else 0.0)
+            if avg > 0 and pf > 1.10:
+                candidates.append((avg, pf, (stop, reward, hold), len(trades)))
+        if not candidates:
+            print("هیچ تنظیم خروجی در آموزش امید ریاضی مثبت، PF بالای 1.10 و حداقل ۲۵ معامله نداشت؛ این بخش رد شد.")
+            continue
+        _, _, params, train_n = max(candidates, key=lambda x: (x[0], x[1]))
+        test_trades, _ = simulate_trend_pullback(
+            test, stop_atr=params[0], reward_r=params[1], max_hold=params[2]
+        )
+        test_trades = [t for t in test_trades if t["signal_time"] >= candles[split]["time"]]
+        if test_trades:
+            wins = [t["net"] for t in test_trades if t["net"] > 0]
+            losses = [t["net"] for t in test_trades if t["net"] <= 0]
+            avg = sum(t["net"] for t in test_trades) / len(test_trades)
+            pf = sum(wins) / abs(sum(losses)) if losses and sum(losses) else float("inf")
+            eq = peak = 1.0
+            dd = 0.0
+            for trade in test_trades:
+                eq *= 1.0 + trade["net"]
+                peak = max(peak, eq)
+                dd = max(dd, (peak - eq) / peak if peak else 0.0)
             print(
-                f"آزمون مستقل {fold + 1}: n={len(trades)} برد={len(wins)/len(trades)*100:.1f}% "
-                f"میانگین خالص={avg*100:+.3f}% بازده مرکب={(compound-1)*100:+.2f}% "
-                f"افت سرمایه={fold_dd*100:.2f}% PF={pf:.2f}"
+                f"آزمون مستقل {fold_no}: SL={params[0]}ATR TP={params[1]}R نگهداری={params[2]} کندل | "
+                f"آموزش n={train_n} | آزمون n={len(test_trades)} برد={len(wins)/len(test_trades)*100:.1f}% "
+                f"میانگین={avg*100:+.3f}% مرکب={(eq-1)*100:+.2f}% افت={dd*100:.2f}% PF={pf:.2f}"
             )
-            all_oos.extend(trades)
+            all_oos.extend(test_trades)
         else:
-            print(f"آزمون مستقل {fold + 1}: هیچ معامله‌ای ثبت نشد.")
+            print(f"بخش {fold_no}: تنظیم آموزش پیدا شد اما در آزمون معامله‌ای ایجاد نشد.")
     if not all_oos:
-        print("حکم: نمونه معاملاتی کافی نیست؛ استراتژی تأیید نشد.")
+        print("حکم: هیچ تنظیمی در آموزش شرایط لازم را نداشت؛ استراتژی رد شد.")
         return
     wins = [t["net"] for t in all_oos if t["net"] > 0]
     losses = [t["net"] for t in all_oos if t["net"] <= 0]
     avg = sum(t["net"] for t in all_oos) / len(all_oos)
     pf = sum(wins) / abs(sum(losses)) if losses and sum(losses) else float("inf")
-    compound = 1.0
-    peak = 1.0
-    total_dd = 0.0
+    eq = peak = 1.0
+    dd = 0.0
     for trade in all_oos:
-        compound *= 1.0 + trade["net"]
-        peak = max(peak, compound)
-        total_dd = max(total_dd, (peak - compound) / peak if peak else 0.0)
+        eq *= 1.0 + trade["net"]
+        peak = max(peak, eq)
+        dd = max(dd, (peak - eq) / peak if peak else 0.0)
     print(
-        f"تجمیع سه آزمون: n={len(all_oos)} برد={len(wins)/len(all_oos)*100:.1f}% "
-        f"میانگین خالص={avg*100:+.3f}% بازده مرکب={(compound-1)*100:+.2f}% "
-        f"افت سرمایه={total_dd*100:.2f}% PF={pf:.2f}"
+        f"تجمیع آزمون‌های مستقل: n={len(all_oos)} برد={len(wins)/len(all_oos)*100:.1f}% "
+        f"میانگین خالص={avg*100:+.3f}% مرکب={(eq-1)*100:+.2f}% افت={dd*100:.2f}% PF={pf:.2f}"
     )
     if len(all_oos) >= 60 and avg > 0 and pf > 1.10:
-        print("حکم: نامزد paper trading؛ هنوز مجوز معامله زنده نیست.")
+        print("حکم: فقط نامزد paper trading؛ اجرای زنده همچنان نیازمند آزمون هزینه واقعی است.")
     else:
-        print("حکم: استراتژی در آزمون مستقل تأیید نشد؛ قفل سیگنال زنده بسته می‌ماند.")
+        print("حکم: پول‌بک روندی با تنظیم خروج بهینه‌شده نیز تأیید نشد؛ قفل سیگنال زنده بسته می‌ماند.")
 
 def research_donchian(candles):
     """Expanding walk-forward validation; never select a negative training edge."""
