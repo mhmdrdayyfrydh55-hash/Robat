@@ -5,8 +5,8 @@
   "pending_count": 1,
   "last_candle": 1798139700000,
   "last_sent_signal": "WAIT",
-  "last_sent_time": 1798140571,
+  "last_sent_time": 1798141012,
   "telegram_update_offset": 647206529,
   "strategy_version": "V7_15M",
-  "last_intrabar_alert": "NONE"
+  "last_intrabar_alert": "UP_EARLY"
 }
