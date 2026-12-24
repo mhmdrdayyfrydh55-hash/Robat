@@ -159,7 +159,7 @@ def main():
     print(f"تا: {datetime.fromtimestamp(candles[-1]['time']/1000, timezone.utc)}")
     print(
         f"کارمزد هر سمت={FEE_PER_SIDE*100:.3f}% | "
-        fلغزش فرضی هر سمت={SLIPPAGE_PER_SIDE*100:.3f}%"
+        f"لغزش فرضی هر سمت={SLIPPAGE_PER_SIDE*100:.3f}%"
     )
     print("ورود: بازشدن کندل بعد از سیگنال | یک معامله هم‌زمان | خروج: پایان افق ثابت")
     print("--- نتایج ---")
