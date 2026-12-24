@@ -108,6 +108,20 @@ def get_microstructure(price, closed_candle_start_ms):
     book = optional_json(f"{BINANCE_BASE}/api/v3/depth",
                          {"symbol": SYMBOL, "limit": 1000})
     context["book_imbalance"] = calculate_book_imbalance(book, price)
+    if isinstance(book, dict):
+        bids, asks = book.get("bids") or [], book.get("asks") or []
+        bid_edge = safe_float(bids[-1][0]) if bids else None
+        ask_edge = safe_float(asks[-1][0]) if asks else None
+        lower, upper = price * 0.995, price * 1.005
+        log(
+            "Order book diagnostic: "
+            f"bids={len(bids)}, asks={len(asks)}, "
+            f"bid_edge={bid_edge}, ask_edge={ask_edge}, "
+            f"required_band=[{lower:.2f}, {upper:.2f}], "
+            f"imbalance={context['book_imbalance']}"
+        )
+    else:
+        log("Order book diagnostic: API response unavailable or invalid.")
 
     # Fetch the complete 15-minute aggregate-trade window. A single
     # 500-trade response can cover only a fraction of an active market.
@@ -840,6 +854,12 @@ def telegram_send(message):
             response = SESSION.post(url, json=payload, timeout=20)
             data = response.json()
             if response.status_code == 200 and data.get("ok") is True:
+                result = data.get("result") or {}
+                log(
+                    "Telegram send success: "
+                    f"chat_id={result.get('chat', {}).get('id')}, "
+                    f"message_id={result.get('message_id')}"
+                )
                 return True
             log(f"Telegram error {attempt}: {response.status_code} {data.get('description', '')}")
         except (requests.RequestException, ValueError) as exc:
