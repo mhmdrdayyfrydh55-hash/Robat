@@ -101,6 +101,7 @@ def run(kind, rows, z):
     c,h,l,e20,e50,e200,r,a,m,sd,vr,hi,lo=z
     for i in range(220,len(rows)-1):
         ts,o,hh,ll,cc,v=rows[i]
+        closed_this_bar=False
         if pos:
             side=pos["side"]; age=i-pos["i"]
             stop_hit=(ll<=pos["stop"] or o<=pos["stop"]) if side==1 else (hh>=pos["stop"] or o>=pos["stop"])
@@ -121,7 +122,9 @@ def run(kind, rows, z):
                 net=side*(out-entry)/entry-2*FEE
                 trades.append({"time":pos["time"],"net":net,"reason":reason})
                 pos=None
-        if pos is None:
+                closed_this_bar=True
+        # Avoid closing and reopening at the same candle boundary on the same signal.
+        if pos is None and not closed_this_bar:
             side=signal(kind,i,z)
             if side:
                 entry=rows[i+1][1]; risk=1.5*a[i]
