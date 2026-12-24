@@ -46,7 +46,22 @@ def fetch_history(days=DAYS):
             "close": float(row[4]), "volume": float(row[5]),
             "taker_buy": float(row[9]),
         }
-    return [unique[k] for k in sorted(unique)]
+    ordered = [unique[k] for k in sorted(unique)]
+    if len(ordered) >= 2:
+        expected_ms = 15 * 60 * 1000
+        gaps = [
+            (ordered[i - 1]["time"], ordered[i]["time"])
+            for i in range(1, len(ordered))
+            if ordered[i]["time"] - ordered[i - 1]["time"] != expected_ms
+        ]
+        if gaps:
+            first_gap = datetime.fromtimestamp(gaps[0][0] / 1000, timezone.utc)
+            next_candle = datetime.fromtimestamp(gaps[0][1] / 1000, timezone.utc)
+            raise RuntimeError(
+                f"داده کندل ۱۵ دقیقه پیوسته نیست؛ شکاف بین {first_gap} و {next_candle}. "
+                "برای جلوگیری از نتیجه گمراه‌کننده بک‌تست متوقف شد."
+            )
+    return ordered
 
 
 def net_return(signal, raw_entry, raw_exit):
@@ -58,9 +73,11 @@ def net_return(signal, raw_entry, raw_exit):
     else:
         entry = raw_entry * (1.0 - SLIPPAGE_PER_SIDE)
         exit_price = raw_exit * (1.0 + SLIPPAGE_PER_SIDE)
-        gross = entry / exit_price - 1.0
-    # Approximate two-sided fees on notional; conservative fixed-rate model.
-    return gross - (2.0 * FEE_PER_SIDE)
+        # Short PnL is profit divided by entry notional, not entry/exit - 1.
+        gross = (entry - exit_price) / entry
+    # Charge fees on both entry and exit notionals.
+    fee_cost = FEE_PER_SIDE * (1.0 + exit_price / entry)
+    return gross - fee_cost
 
 
 def simulate(candles, horizon, min_score=3, min_gap=2):
