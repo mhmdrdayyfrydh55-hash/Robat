@@ -1,14 +1,11 @@
 {
-  "last_candle": 1798128900000,
+  "confirmed_signal": "LONG",
+  "previous_direction": "LONG",
   "pending_signal": "WAIT",
   "pending_count": 0,
-  "confirmed_signal": "WAIT",
-  "last_sent_signal": "WAIT",
-  "last_sent_time": 1798129208,
-  "active_trade": null,
-  "last_entry_candle": 1797961500000,
-  "last_report_key": "1798016400000|NEUTRAL|False|0|False|False",
-  "last_monitor_candle": 1797969000000,
-  "previous_direction": "LONG",
-  "telegram_update_offset": 647206520
+  "last_candle": 1798128000000,
+  "last_sent_signal": "LONG",
+  "last_sent_time": 1798129365,
+  "telegram_update_offset": 0,
+  "strategy_version": "V7_15M"
 }
