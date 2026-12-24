@@ -844,6 +844,169 @@ def research_donchian(candles):
         print("حکم پژوهش: نامزد paper trading؛ هنوز مجوز معامله زنده نیست.")
 
 
+
+def _trade_metrics(trades):
+    if not trades:
+        return {"n": 0, "win": 0.0, "avg": 0.0, "pf": 0.0, "compound": 0.0, "dd": 0.0, "max_loss_streak": 0}
+    returns = [float(t["net"]) for t in trades]
+    wins = [x for x in returns if x > 0]
+    losses = [x for x in returns if x <= 0]
+    equity = peak = 1.0
+    dd = 0.0
+    streak = max_streak = 0
+    for value in returns:
+        equity *= max(0.0, 1.0 + value)
+        peak = max(peak, equity)
+        dd = max(dd, (peak - equity) / peak if peak else 0.0)
+        streak = streak + 1 if value <= 0 else 0
+        max_streak = max(max_streak, streak)
+    return {
+        "n": len(returns),
+        "win": len(wins) / len(returns),
+        "avg": sum(returns) / len(returns),
+        "pf": sum(wins) / abs(sum(losses)) if losses and sum(losses) else float("inf") if wins else 0.0,
+        "compound": equity - 1.0,
+        "dd": dd,
+        "max_loss_streak": max_streak,
+    }
+
+
+def _bootstrap_mean_ci(returns, iterations=1200, block_size=5):
+    """Deterministic circular block bootstrap; returns percentile 95% CI."""
+    if len(returns) < 20:
+        return None
+    import random
+    rng = random.Random(20261225)
+    n = len(returns)
+    estimates = []
+    for _ in range(iterations):
+        sample = []
+        while len(sample) < n:
+            start = rng.randrange(n)
+            for offset in range(block_size):
+                sample.append(returns[(start + offset) % n])
+                if len(sample) >= n:
+                    break
+        estimates.append(sum(sample) / n)
+    estimates.sort()
+    return estimates[int(0.025 * (iterations - 1))], estimates[int(0.975 * (iterations - 1))]
+
+
+def research_robustness(candles):
+    """Stress costs, market regimes, calendar slices and walk-forward stability."""
+    print("--- آزمون جامع پایداری: هزینه، جهت، رژیم بازار، ماهانه و bootstrap ---")
+    global FEE_PER_SIDE, SLIPPAGE_PER_SIDE
+    original_fee, original_slippage = FEE_PER_SIDE, SLIPPAGE_PER_SIDE
+    scenarios = (
+        ("هزینه پایه", original_fee, original_slippage),
+        ("هزینه ۱.۵ برابر", original_fee * 1.5, original_slippage * 1.5),
+        ("هزینه ۲ برابر", original_fee * 2.0, original_slippage * 2.0),
+        ("هزینه ۳ برابر", original_fee * 3.0, original_slippage * 3.0),
+    )
+    try:
+        for label, fee, slip in scenarios:
+            FEE_PER_SIDE, SLIPPAGE_PER_SIDE = fee, slip
+            trades, _, _ = simulate(candles, 4)
+            m = _trade_metrics(trades)
+            print(
+                f"{label}: fee/side={fee*100:.3f}% slip/side={slip*100:.3f}% | "
+                f"n={m['n']} برد={m['win']*100:.1f}% میانگین={m['avg']*100:+.3f}% "
+                f"مرکب={m['compound']*100:+.2f}% DD={m['dd']*100:.2f}% PF={m['pf']:.2f}"
+            )
+            for side in ("LONG", "SHORT"):
+                sm = _trade_metrics([t for t in trades if t["signal"] == side])
+                print(f"  {side}: n={sm['n']} میانگین={sm['avg']*100:+.3f}% PF={sm['pf']:.2f}")
+
+        FEE_PER_SIDE, SLIPPAGE_PER_SIDE = original_fee, original_slippage
+        base_trades, _, _ = simulate(candles, 4)
+        # Classify each entry using only the 15m history available at that time.
+        closes = [c["close"] for c in candles]
+        ema200 = detector.ema(closes, 200)
+        index_by_time = {c["time"]: i for i, c in enumerate(candles)}
+        buckets = {"روند صعودی": [], "روند نزولی": [], "خنثی/نامشخص": []}
+        monthly = {}
+        for trade in base_trades:
+            idx = index_by_time.get(trade["entry_time"])
+            if idx is not None and idx >= 220 and ema200[idx] is not None and ema200[idx - 20] is not None:
+                slope = ema200[idx] - ema200[idx - 20]
+                if closes[idx] > ema200[idx] and slope > 0:
+                    regime = "روند صعودی"
+                elif closes[idx] < ema200[idx] and slope < 0:
+                    regime = "روند نزولی"
+                else:
+                    regime = "خنثی/نامشخص"
+            else:
+                regime = "خنثی/نامشخص"
+            buckets[regime].append(trade)
+            month = datetime.fromtimestamp(trade["entry_time"] / 1000, timezone.utc).strftime("%Y-%m")
+            monthly.setdefault(month, []).append(trade)
+
+        print("--- تفکیک رژیم بازار (EMA200 و شیب ۲۰ کندلی؛ صرفاً برچسب تشخیصی) ---")
+        for label, items in buckets.items():
+            m = _trade_metrics(items)
+            print(f"{label}: n={m['n']} برد={m['win']*100:.1f}% میانگین={m['avg']*100:+.3f}% PF={m['pf']:.2f}")
+        print("--- عملکرد ماهانه ---")
+        for month in sorted(monthly):
+            m = _trade_metrics(monthly[month])
+            print(f"{month}: n={m['n']} میانگین={m['avg']*100:+.3f}% مرکب={m['compound']*100:+.2f}% PF={m['pf']:.2f} DD={m['dd']*100:.2f}%")
+
+        returns = [t["net"] for t in base_trades]
+        ci = _bootstrap_mean_ci(returns)
+        if ci:
+            print(f"Bootstrap بلوکی ۹۵٪ میانگین بازده هر معامله: [{ci[0]*100:+.3f}%, {ci[1]*100:+.3f}%] | تکرار=۱۲۰۰، بلوک=۵ معامله")
+            if ci[0] <= 0:
+                print("هشدار آماری: کران پایین بازه اطمینان مثبت نیست؛ برتری آماری اثبات نشده.")
+        else:
+            print("Bootstrap انجام نشد: تعداد معاملات کمتر از ۲۰ است.")
+
+        print("--- walk-forward سه‌مرحله‌ای برای آستانه‌های سیگنال؛ انتخاب فقط در آموزش ---")
+        folds = ((0.55, 0.70), (0.70, 0.85), (0.85, 1.00))
+        grid = ((3, 2), (4, 2), (4, 3), (5, 2), (5, 3), (6, 3))
+        all_oos = []
+        for fold_no, (train_frac, test_frac) in enumerate(folds, 1):
+            split = int(len(candles) * train_frac)
+            end = int(len(candles) * test_frac)
+            train = candles[:split]
+            test = candles[max(0, split - 400):end]
+            candidates = []
+            for score, gap in grid:
+                tr, _, _ = simulate(train, 4, min_score=score, min_gap=gap)
+                stats = _trade_metrics(tr)
+                if stats["n"] >= 30 and stats["avg"] > 0 and stats["pf"] > 1.10:
+                    candidates.append((stats["avg"], score, gap, stats))
+            if not candidates:
+                print(f"بخش {fold_no}: هیچ آستانه‌ای در آموزش معیار مثبت و PF>1.10 نگرفت؛ رد شد.")
+                continue
+            _, score, gap, train_stats = max(candidates, key=lambda x: x[0])
+            oos, _, _ = simulate(test, 4, min_score=score, min_gap=gap)
+            split_time = candles[split]["time"]
+            oos = [t for t in oos if t["entry_time"] >= split_time]
+            stats = _trade_metrics(oos)
+            print(
+                f"بخش {fold_no}: آستانه {score}/{gap} | آموزش n={train_stats['n']} "
+                f"میانگین={train_stats['avg']*100:+.3f}% PF={train_stats['pf']:.2f} | "
+                f"آزمون n={stats['n']} میانگین={stats['avg']*100:+.3f}% "
+                f"مرکب={stats['compound']*100:+.2f}% DD={stats['dd']*100:.2f}% PF={stats['pf']:.2f}"
+            )
+            all_oos.extend(oos)
+        combined = _trade_metrics(all_oos)
+        print(
+            f"تجمیع walk-forward خارج از نمونه: n={combined['n']} "
+            f"میانگین={combined['avg']*100:+.3f}% مرکب={combined['compound']*100:+.2f}% "
+            f"DD={combined['dd']*100:.2f}% PF={combined['pf']:.2f}"
+        )
+        if combined["n"] < 60 or combined["avg"] <= 0 or combined["pf"] <= 1.10:
+            print("حکم آزمون جامع: استراتژی تأیید نشد؛ سیگنال زنده قفل بماند.")
+        else:
+            ci_oos = _bootstrap_mean_ci([t["net"] for t in all_oos])
+            if ci_oos and ci_oos[0] > 0:
+                print("حکم آزمون جامع: نامزد paper trading؛ هنوز مجوز معامله زنده نیست.")
+            else:
+                print("حکم آزمون جامع: میانگین مثبت است اما اطمینان آماری کافی نیست؛ فقط پژوهشی.")
+    finally:
+        FEE_PER_SIDE, SLIPPAGE_PER_SIDE = original_fee, original_slippage
+
+
 def main():
     validate_accounting()
     validate_intrabar_pressure()
