@@ -16,6 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - run: python -m pip install requests==2.32.5
       - run: python -m py_compile btc_aggtrade_orderflow_test.py
       - name: Download real aggregate trades and test fixed order-flow hypotheses
         run: python -u btc_aggtrade_orderflow_test.py
