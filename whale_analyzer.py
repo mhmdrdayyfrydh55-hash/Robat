@@ -6,7 +6,7 @@ import math
 import requests
 from datetime import datetime, timezone
 
-# BTC TRAP DETECTOR V6
+# BTC TRAP DETECTOR V7.1
 # One timeframe only: CLOSED 15-minute Binance candles.
 # Detects liquidity sweeps, failed breakouts, rejection/absorption-like candles,
 # and confirms direction without instant LONG <-> SHORT flips.
@@ -24,7 +24,7 @@ REPORT_INTERVAL_SECONDS = 900
 TIMEOUT = 15
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7/1.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7.1/1.0", "Accept": "application/json"})
 
 
 def log(message):
@@ -68,7 +68,7 @@ def get_microstructure(price):
     context = {
         "book_imbalance": None, "trade_delta": None,
         "open_interest": None, "funding": None,
-        "buy_quote": None, "sell_quote": None,
+        "buy_quote": None, "sell_quote": None, "trade_window_complete": False,
     }
 
     book = optional_json(f"{BINANCE_BASE}/api/v3/depth",
@@ -83,25 +83,50 @@ def get_microstructure(price):
         if total > 0:
             context["book_imbalance"] = (bid_notional - ask_notional) / total
 
-    trades = optional_json(f"{BINANCE_BASE}/api/v3/aggTrades",
-                           {"symbol": SYMBOL, "limit": 500})
-    if isinstance(trades, list) and trades:
+    # Fetch the complete 15-minute aggregate-trade window. A single
+    # 500-trade response can cover only a fraction of an active market.
+    cutoff_ms = int(time.time() * 1000) - 15 * 60 * 1000
+    trades = []
+    next_params = {"symbol": SYMBOL, "startTime": cutoff_ms, "limit": 1000}
+    trade_window_complete = False
+    for page in range(20):
+        batch = optional_json(f"{BINANCE_BASE}/api/v3/aggTrades", next_params)
+        if not isinstance(batch, list) or not batch:
+            trade_window_complete = bool(trades)
+            break
+        trades.extend(batch)
+        if len(batch) < 1000:
+            trade_window_complete = True
+            break
+        # aggTrade IDs are sequential; fromId avoids skipping trades sharing
+        # the same millisecond timestamp.
+        next_params = {"symbol": SYMBOL, "fromId": int(batch[-1]["a"]) + 1, "limit": 1000}
+    if trades:
         buy_quote = 0.0
         sell_quote = 0.0
-        cutoff_ms = int(time.time() * 1000) - 15 * 60 * 1000
         recent_trades = [trade for trade in trades
                          if int(trade.get("T", 0)) >= cutoff_ms]
-        for trade in recent_trades:
-            quote = float(trade["p"]) * float(trade["q"])
-            if trade.get("m") is False:  # buyer was taker
-                buy_quote += quote
-            else:
-                sell_quote += quote
-        total = buy_quote + sell_quote
-        if total > 0:
-            context["trade_delta"] = (buy_quote - sell_quote) / total
-            context["buy_quote"] = buy_quote
-            context["sell_quote"] = sell_quote
+        oldest_ms = min(int(t["T"]) for t in recent_trades) if recent_trades else 0
+        newest_ms = max(int(t["T"]) for t in recent_trades) if recent_trades else 0
+        trade_window_complete = (
+            trade_window_complete and oldest_ms <= cutoff_ms + 30_000
+            and newest_ms >= int(time.time() * 1000) - 90_000
+        )
+        context["trade_window_complete"] = trade_window_complete
+        if trade_window_complete:
+            for trade in recent_trades:
+                quote = float(trade["p"]) * float(trade["q"])
+                if trade.get("m") is False:
+                    buy_quote += quote
+                else:
+                    sell_quote += quote
+            total = buy_quote + sell_quote
+            if total > 0:
+                context["trade_delta"] = (buy_quote - sell_quote) / total
+                context["buy_quote"] = buy_quote
+                context["sell_quote"] = sell_quote
+        else:
+            log("دلتا معاملات غیرفعال شد: پوشش کامل بازه ۱۵ دقیقه تأیید نشد")
 
     futures_base = "https://fapi.binance.com"
     oi = optional_json(f"{futures_base}/fapi/v1/openInterest",
