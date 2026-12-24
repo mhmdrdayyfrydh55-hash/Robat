@@ -22,6 +22,7 @@ BINANCE_BASE = "https://data-api.binance.vision"
 STATE_PATH = "signal_state.json"
 REPORT_INTERVAL_SECONDS = 900
 TIMEOUT = 15
+LOG_CONFIRMATION = True
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7.2/1.0", "Accept": "application/json"})
@@ -176,7 +177,7 @@ def get_market():
     return candles, price, context
 
 
-def analyze_traps(candles, context=None):
+def analyze_traps(candles, context=None, min_score=3, min_gap=2):
     if len(candles) < 60:
         raise RuntimeError("برای تحلیل تله‌ها کندل کافی وجود ندارد")
 
@@ -361,10 +362,10 @@ def analyze_traps(candles, context=None):
     if flow_conflict:
         candidate = "WAIT"
         reasons = ["جریان معاملات و دفتر سفارش خلاف هم هستند؛ احتمال تله یا جذب سفارش، ورود ممنوع"]
-    elif long_score >= 3 and long_score - short_score >= 2:
+    elif long_score >= min_score and long_score - short_score >= min_gap:
         candidate = "LONG"
         reasons = long_reasons[:3]
-    elif short_score >= 3 and short_score - long_score >= 2:
+    elif short_score >= min_score and short_score - long_score >= min_gap:
         candidate = "SHORT"
         reasons = short_reasons[:3]
     else:
@@ -532,7 +533,8 @@ def confirm_signal(state, candidate, candle_time):
     # One closed candle to establish a first direction; two consecutive
     # closed candles are required to reverse an established direction.
     required = 2 if previous_direction in ("LONG", "SHORT") and candidate != previous_direction else 1
-    log(f"Signal confirmation: {candidate} {state['pending_count']}/{required}")
+    if LOG_CONFIRMATION:
+        log(f"Signal confirmation: {candidate} {state['pending_count']}/{required}")
 
     if state["pending_count"] >= required:
         state["confirmed_signal"] = candidate
