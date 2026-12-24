@@ -4,6 +4,7 @@ on:
     paths:
       - "btc_edge_backtest.py"
       - "btc_breakout_backtest.py"
+      - "btc_orderflow_backtest.py"
       - ".github/workflows/btc_edge_backtest.yml"
   workflow_dispatch:
 permissions:
@@ -18,8 +19,10 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install requests==2.32.5
-      - run: python -m py_compile btc_edge_backtest.py btc_breakout_backtest.py
+      - run: python -m py_compile btc_edge_backtest.py btc_breakout_backtest.py btc_orderflow_backtest.py
       - name: Download official USD-M futures candles and run fixed-rule test
         run: python btc_edge_backtest.py
       - name: Run breakout and momentum experiment
         run: python btc_breakout_backtest.py
+      - name: Run taker-volume order-flow experiment
+        run: python btc_orderflow_backtest.py
