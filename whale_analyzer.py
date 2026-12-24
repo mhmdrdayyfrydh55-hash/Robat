@@ -69,6 +69,7 @@ def get_microstructure(price, closed_candle_start_ms):
     context = {
         "book_imbalance": None, "trade_delta": None,
         "open_interest": None, "funding": None,
+        "open_interest_source": None, "funding_source": None,
         "buy_quote": None, "sell_quote": None, "trade_window_complete": False,
     }
 
@@ -153,6 +154,30 @@ def get_microstructure(price, closed_candle_start_ms):
                             {"symbol": SYMBOL})
     if isinstance(premium, dict):
         context["funding"] = safe_float(premium.get("lastFundingRate"))
+        context["funding_source"] = "Binance"
+
+    if context["open_interest"] is not None:
+        context["open_interest_source"] = "Binance"
+
+    # GitHub-hosted runners may receive HTTP 451 from Binance Futures.
+    # Public Bybit linear tickers are a clearly labeled fallback, not KCEX data.
+    if context["open_interest"] is None or context["funding"] is None:
+        bybit = optional_json(
+            "https://api.bybit.com/v5/market/tickers",
+            {"category": "linear", "symbol": SYMBOL},
+        )
+        if isinstance(bybit, dict) and bybit.get("retCode") == 0:
+            items = (bybit.get("result") or {}).get("list") or []
+            if items:
+                item = items[0]
+                if context["open_interest"] is None:
+                    context["open_interest"] = safe_float(item.get("openInterest"))
+                    if context["open_interest"] is not None:
+                        context["open_interest_source"] = "Bybit"
+                if context["funding"] is None:
+                    context["funding"] = safe_float(item.get("fundingRate"))
+                    if context["funding"] is not None:
+                        context["funding_source"] = "Bybit"
 
     return context
 
@@ -354,12 +379,15 @@ def analyze_traps(candles, context=None, min_score=3, min_gap=2):
             short_reasons.append("عمق سفارش‌های فروش در محدوده نزدیک بیشتر است")
 
     funding = context.get("funding")
-    if funding is not None and funding >= 0.0005:
-        short_score += 1
-        short_reasons.append("فاندینگ مثبت و ازدحام احتمالی سمت لانگ")
-    elif funding is not None and funding <= -0.0005:
-        long_score += 1
-        long_reasons.append("فاندینگ منفی و ازدحام احتمالی سمت شرت")
+    # Funding contributes to the score only when it comes from Binance.
+    # A Bybit fallback is shown for context but is not mixed into KCEX-oriented signals.
+    if funding is not None and context.get("funding_source") == "Binance":
+        if funding >= 0.0005:
+            short_score += 1
+            short_reasons.append("فاندینگ مثبت Binance و ازدحام احتمالی سمت لانگ")
+        elif funding <= -0.0005:
+            long_score += 1
+            long_reasons.append("فاندینگ منفی Binance و ازدحام احتمالی سمت شرت")
 
     # A fresh sweep against a breakout warns against chasing the breakout.
     if sweep_high:
@@ -416,6 +444,9 @@ def analyze_traps(candles, context=None, min_score=3, min_gap=2):
         "trade_delta": context.get("trade_delta"),
         "open_interest": context.get("open_interest"),
         "funding": context.get("funding"),
+        "funding_source": context.get("funding_source"),
+        "open_interest": context.get("open_interest"),
+        "open_interest_source": context.get("open_interest_source"),
         "flow_conflict": flow_conflict,
     }
 
@@ -515,7 +546,32 @@ def telegram_manual_request(state):
                 requested = True
         return requested
     except requests.RequestException as exc:
-        log(f"Telegram command check error: {exc}")
+        if getattr(exc, "response", None) is not None and exc.response.status_code == 409:
+            description = ""
+            try:
+                description = (exc.response.json() or {}).get("description", "")
+            except ValueError:
+                pass
+            webhook_active = None
+            pending = None
+            try:
+                info = SESSION.get(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/getWebhookInfo",
+                    timeout=10,
+                ).json()
+                if info.get("ok"):
+                    result = info.get("result") or {}
+                    webhook_active = bool(result.get("url"))
+                    pending = result.get("pending_update_count")
+            except (requests.RequestException, ValueError):
+                pass
+            log(
+                "Telegram 409 conflict; "
+                f"webhook_active={webhook_active}, pending_updates={pending}, "
+                f"description={description}. Webhook was not changed."
+            )
+        else:
+            log(f"Telegram command check error: {exc}")
         return False
 
 
@@ -592,7 +648,8 @@ def make_report(price, analysis, final_signal, changed):
         f"📈 دلتا معاملات اجراشده: {analysis['trade_delta']*100:+.1f}٪" if analysis.get("trade_delta") is not None else "📈 دلتا معاملات: داده در دسترس نیست",
         f"📚 عدم‌تعادل دفتر سفارش: {analysis['book_imbalance']*100:+.1f}٪" if analysis.get("book_imbalance") is not None else "📚 دفتر سفارش: داده در دسترس نیست",
         "⚠️ تضاد جریان معاملات و دفتر سفارش: ورود مسدود شد" if analysis.get("flow_conflict") else " ",
-        f"📊 فاندینگ فیوچرز: {analysis['funding']*100:.4f}٪" if analysis.get("funding") is not None else "📊 فاندینگ فیوچرز: از این سرور در دسترس نیست",
+        f"📊 فاندینگ {analysis.get('funding_source') or 'فیوچرز'}: {analysis['funding']*100:.4f}٪" if analysis.get("funding") is not None else "📊 فاندینگ فیوچرز: داده در دسترس نیست",
+        f"📈 Open Interest ({analysis.get('open_interest_source') or 'نامشخص'}): {analysis['open_interest']}" if analysis.get("open_interest") is not None else "📈 Open Interest: داده در دسترس نیست",
         f"📍 سقف بررسی‌شده: {analysis['prior_high']:,.2f}",
         f"📍 کف بررسی‌شده: {analysis['prior_low']:,.2f}",
     ]
