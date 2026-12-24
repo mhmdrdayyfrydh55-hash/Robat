@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import whale_analyzer as detector
 
-DAYS = int(os.getenv("BACKTEST_DAYS", "30"))
+DAYS = int(os.getenv("BACKTEST_DAYS", "90"))
 LIMIT = 1000
 # Set these to the actual KCEX account tier before relying on net results.
 FEE_PER_SIDE = float(os.getenv("FEE_PER_SIDE", "0.0005"))
@@ -134,23 +134,38 @@ def report(candles, horizon, label='کل داده'):
     gross_wins = sum(t["net"] for t in wins)
     gross_losses = abs(sum(t["net"] for t in losses))
     profit_factor = gross_wins / gross_losses if gross_losses else float("inf")
-    long_count = sum(t["signal"] == "LONG" for t in trades)
-    short_count = len(trades) - long_count
+    long_trades = [t for t in trades if t["signal"] == "LONG"]
+    short_trades = [t for t in trades if t["signal"] == "SHORT"]
     compounded = trades[-1]["equity"] - 1.0
+
+    def side_stats(items):
+        if not items:
+            return "بدون معامله"
+        side_wins = sum(t["net"] > 0 for t in items)
+        side_avg = sum(t["net"] for t in items) / len(items)
+        side_total = 1.0
+        for trade in items:
+            side_total *= (1.0 + trade["net"])
+        return (
+            f"تعداد={len(items)}، برد={side_wins/len(items)*100:.1f}٪، "
+            f"میانگین={side_avg*100:+.3f}٪، بازده مرکب={(side_total-1)*100:+.2f}٪"
+        )
 
     print(
         f"{label} | {horizon * 15:>3}m | n={len(trades):4d} | "
         f"برد={len(wins)/len(trades)*100:5.1f}% | "
         f"میانگین خالص={avg_net*100:+.3f}% | "
         f"بازده مرکب={compounded*100:+.2f}% | "
-        f"افت سرمایه={max_dd*100:.2f}% | "
-        f"PF={profit_factor:.2f} | لانگ={long_count} شرت={short_count} | "
+        f"افت سرمایه={max_dd*100:.2f}% | PF={profit_factor:.2f} | "
+        f"لانگ={len(long_trades)} شرت={len(short_trades)} | "
         f"سیگنال ازدست‌رفته حین معامله={skipped}"
     )
+    print(f"  ├─ عملکرد لانگ: {side_stats(long_trades)}")
+    print(f"  └─ عملکرد شرت: {side_stats(short_trades)}")
 
 
 def main():
-    print(f"BTC TRAP DETECTOR | بک‌تست اصلاح‌شده | {DAYS} روز | کندل ۱۵ دقیقه")
+    print(f"BTC TRAP DETECTOR | بک‌تست تشخیصی | {DAYS} روز | کندل ۱۵ دقیقه")
     candles = fetch_history()
     if len(candles) < 500:
         raise RuntimeError(f"کندل بسته‌شده کافی نیست: {len(candles)}")
@@ -177,8 +192,9 @@ def main():
         report(test, horizon, "۳۰٪ آخر")
     print("--- محدودیت‌ها ---")
     print("بخش ۳۰٪ پایانی جداگانه گزارش می‌شود؛ این holdout ساده است، نه تضمین تعمیم‌پذیری.")
-    print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش و لیکوییدیشن تاریخی ندارد.")
+    print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش، معاملات لحظه‌ای و لیکوییدیشن تاریخی وارد بک‌تست نشده‌اند.")
     print("کارمزد و لغزش فرضی‌اند؛ قبل از تصمیم واقعی باید با هزینه واقعی حساب KCEX جایگزین شوند.")
+    print("عملکرد لانگ و شرت جداگانه گزارش می‌شود؛ نتایج هر سمت برای تشخیص ضعف است، نه انتخاب دلخواه سمت سودده.")
     print("این بک‌تست سود آینده را تضمین نمی‌کند و هنوز آزمون خارج از نمونه نیست.")
 
 
