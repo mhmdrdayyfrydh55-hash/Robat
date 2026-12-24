@@ -6,6 +6,7 @@ interval covered by responding venues; partial snapshots are never mislabeled
 as complete 5m/15m windows.
 """
 import os
+from itertools import combinations
 from datetime import datetime, timezone
 import requests
 
@@ -126,14 +127,31 @@ def collect():
                 "reason": f"فقط {len(venues)} صرافی از حداقل {MIN_VENUES} صرافی داده معتبر دادند.",
                 "venues": venues, "errors": errors}
 
-    # Use only the timestamp overlap covered by EVERY responding venue.
-    common_start = max(v["oldest"] for v in venues)
-    common_end = min(v["newest"] for v in venues)
-    common_seconds = max(0.0, (common_end - common_start) / 1000.0)
-    if common_seconds < MIN_COMMON_SECONDS:
+    # Select the largest set of venues that shares a sufficiently long
+    # timestamp overlap. A shallow endpoint (e.g. 100 fills) must not shrink
+    # the common window for every other exchange.
+    candidates = []
+    for size in range(len(venues), MIN_VENUES - 1, -1):
+        for subset in combinations(venues, size):
+            start = max(v["oldest"] for v in subset)
+            end = min(v["newest"] for v in subset)
+            seconds = max(0.0, (end - start) / 1000.0)
+            if seconds >= MIN_COMMON_SECONDS:
+                candidates.append((size, seconds, list(subset), start, end))
+        if candidates:
+            break
+    if not candidates:
+        starts = [v["oldest"] for v in venues]
+        ends = [v["newest"] for v in venues]
+        common_seconds = max(0.0, (min(ends) - max(starts)) / 1000.0)
         return {"ok": False,
-                "reason": f"بازه مشترک داده‌ها فقط {common_seconds:.1f} ثانیه است؛ جهت بازار اعلام نشد.",
+                "reason": f"هیچ مجموعه‌ای از حداقل {MIN_VENUES} صرافی، حداقل {MIN_COMMON_SECONDS} ثانیه هم‌پوشانی داده نداشت.",
                 "venues": venues, "errors": errors, "common_seconds": common_seconds}
+
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    _, common_seconds, selected, common_start, common_end = candidates[0]
+    skipped = [v["name"] for v in venues if v not in selected]
+    venues = selected
 
     totals = {"buy": 0.0, "sell": 0.0}
     per_venue = []
@@ -164,7 +182,7 @@ def collect():
             "start": common_start, "end": common_end, "common_seconds": common_seconds,
             "buy": totals["buy"], "sell": totals["sell"], "buy_pct": buy_pct,
             "sell_pct": sell_pct, "delta_pct": delta_pct, "direction": direction,
-            "errors": errors}
+            "errors": errors, "skipped": skipped}
 
 
 def fmt_usd(value):
@@ -198,6 +216,8 @@ def build_report(result):
             share = 100 * venue["buy"] / gross if gross else 50.0
             lines.append(f"• {venue['name']}: خرید {share:.1f}% | {venue['trades']} معامله")
         lines += ["", "⚠️ این آمار سمت آغازگر معاملات را نشان می‌دهد؛ به‌تنهایی جهت قیمت یا ورود پول خالص را ثابت نمی‌کند."]
+        if result.get("skipped"):
+            lines.append("از محاسبه کنار گذاشته شد (پوشش زمانی ناکافی): " + ", ".join(result["skipped"]))
     if result.get("errors"):
         lines += ["", "صرافی‌های ناموفق/قطع‌شده:"]
         lines.extend("• " + error for error in result["errors"][:4])
