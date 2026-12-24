@@ -6,7 +6,7 @@ import math
 import requests
 from datetime import datetime, timezone
 
-# BTC TRAP DETECTOR V7.3
+# BTC TRAP DETECTOR V7.4
 # One timeframe only: CLOSED 15-minute Binance candles.
 # Detects liquidity sweeps, failed breakouts, rejection/absorption-like candles,
 # and confirms direction without instant LONG <-> SHORT flips.
@@ -25,7 +25,7 @@ TIMEOUT = 15
 LOG_CONFIRMATION = True
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7.2/1.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7.4/1.0", "Accept": "application/json"})
 
 
 def log(message):
@@ -435,13 +435,15 @@ def analyze_traps(candles, context=None, min_score=3, min_gap=2):
 
 
 def detect_intrabar_pressure(price, candles, analysis):
-    """Early warning from live ticker versus the latest CLOSED 15m candle.
-    This is a risk alert, not a LONG/SHORT entry signal.
+    """Detect fast pressure from 1m closes and the latest closed 15m candle.
+
+    This is an early risk warning, never an automatic LONG/SHORT entry.
+    The 1m feed is optional: if unavailable, the 15m-based check still runs.
     """
     last_close = candles[-1]["close"]
     if not last_close or last_close <= 0:
         return {"direction": "NONE", "move_pct": 0.0, "level_break": False,
-                "severity": "NONE"}
+                "severity": "NONE", "fast_5m_pct": None, "fast_15m_pct": None}
 
     tr_values = []
     for i in range(-14, 0):
@@ -455,23 +457,52 @@ def detect_intrabar_pressure(price, candles, analysis):
     prior_high = analysis["prior_high"]
     prior_low = analysis["prior_low"]
 
-    # ATR-scaled thresholds adapt to volatility, with percentage floors
-    # to avoid alerts on ordinary BTC noise.
+    fast_5m = None
+    fast_15m = None
+    try:
+        raw_1m = get_json(f"{BINANCE_BASE}/api/v3/klines",
+                          {"symbol": SYMBOL, "interval": "1m", "limit": 20})
+        closed_1m = raw_1m[:-1] if isinstance(raw_1m, list) and len(raw_1m) >= 17 else []
+        if len(closed_1m) >= 16:
+            base_5m = safe_float(closed_1m[-6][4])
+            base_15m = safe_float(closed_1m[-16][4])
+            if base_5m and base_15m and base_5m > 0 and base_15m > 0:
+                fast_5m = (price / base_5m - 1.0) * 100.0
+                fast_15m = (price / base_15m - 1.0) * 100.0
+    except (requests.RequestException, ValueError, TypeError, IndexError) as exc:
+        log(f"هشدار: داده یک‌دقیقه‌ای دریافت نشد؛ بررسی ۱۵ دقیقه‌ای ادامه دارد | {exc}")
+
     down_threshold = max(0.0035, 0.75 * atr / last_close)
     up_threshold = max(0.0035, 0.75 * atr / last_close)
     down_break = price < prior_low - max(0.0015 * prior_low, 0.25 * atr)
     up_break = price > prior_high + max(0.0015 * prior_high, 0.25 * atr)
 
-    if move <= -down_threshold or down_break:
-        severity = "STRONG" if move <= -max(0.0075, 1.5 * atr / last_close) or down_break else "EARLY"
+    # Short-window momentum catches a fast dump/pump even when price is
+    # already close to the previous 15m close. These thresholds only alert.
+    fast_down = ((fast_5m is not None and fast_5m <= -0.30)
+                 or (fast_15m is not None and fast_15m <= -0.55))
+    fast_up = ((fast_5m is not None and fast_5m >= 0.30)
+               or (fast_15m is not None and fast_15m >= 0.55))
+    strong_down = ((fast_5m is not None and fast_5m <= -0.75)
+                   or (fast_15m is not None and fast_15m <= -1.20))
+    strong_up = ((fast_5m is not None and fast_5m >= 0.75)
+                 or (fast_15m is not None and fast_15m >= 1.20))
+
+    if move <= -down_threshold or down_break or fast_down:
+        severity = "STRONG" if (move <= -max(0.0075, 1.5 * atr / last_close)
+                                 or down_break or strong_down) else "EARLY"
         return {"direction": "DOWN", "move_pct": move * 100.0,
-                "level_break": down_break, "severity": severity}
-    if move >= up_threshold or up_break:
-        severity = "STRONG" if move >= max(0.0075, 1.5 * atr / last_close) or up_break else "EARLY"
+                "level_break": down_break, "severity": severity,
+                "fast_5m_pct": fast_5m, "fast_15m_pct": fast_15m}
+    if move >= up_threshold or up_break or fast_up:
+        severity = "STRONG" if (move >= max(0.0075, 1.5 * atr / last_close)
+                                 or up_break or strong_up) else "EARLY"
         return {"direction": "UP", "move_pct": move * 100.0,
-                "level_break": up_break, "severity": severity}
+                "level_break": up_break, "severity": severity,
+                "fast_5m_pct": fast_5m, "fast_15m_pct": fast_15m}
     return {"direction": "NONE", "move_pct": move * 100.0,
-            "level_break": False, "severity": "NONE"}
+            "level_break": False, "severity": "NONE",
+            "fast_5m_pct": fast_5m, "fast_15m_pct": fast_15m}
 
 
 def default_state():
@@ -656,7 +687,8 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
     taker = analysis["taker_buy_share"] * 100.0
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     intrabar = intrabar or {"direction": "NONE", "move_pct": 0.0,
-                            "level_break": False, "severity": "NONE"}
+                            "level_break": False, "severity": "NONE",
+                            "fast_5m_pct": None, "fast_15m_pct": None}
     if intrabar["direction"] == "DOWN":
         alert_text = "🔴 هشدار فشار فروش لحظه‌ای"
         alert_detail = f"افت {abs(intrabar['move_pct']):.2f}٪ از بسته‌شدن کندل قبلی"
@@ -675,10 +707,13 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
         alert_text = "⚪ فشار لحظه‌ای غیرعادی شناسایی نشد"
         alert_detail = "قیمت نسبت به آخرین کندل بسته‌شده در محدوده هشدار نیست"
     lines = [
-        "🐋 رادار تله بیت‌کوین | نسخه ۷.۳",
+        "🐋 رادار تله بیت‌کوین | نسخه ۷.۴",
         "━━━━━━━━━━━━━━━━━━",
         f"🕒 {stamp}",
         f"💰 قیمت لحظه‌ای: {price:,.2f} تتر",
+        (f"📉 تغییر ۵ دقیقه: {intrabar['fast_5m_pct']:+.2f}٪ | تغییر ۱۵ دقیقه: {intrabar['fast_15m_pct']:+.2f}٪"
+         if intrabar.get("fast_5m_pct") is not None and intrabar.get("fast_15m_pct") is not None
+         else "📉 تغییرات یک‌دقیقه‌ای: داده در دسترس نیست"),
         alert_text,
         f"⚡ {alert_detail}",
         "⚠️ هشدار لحظه‌ای به‌تنهایی سیگنال ورود شرت/لانگ نیست؛ منتظر تأیید کندل بمان.",
@@ -741,7 +776,7 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting BTC TRAP DETECTOR V7.3 — 15m + live pressure alert")
+    log("Starting BTC TRAP DETECTOR V7.4 — 15m signals + 1m pressure alert")
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Secrets تلگرام ناقص است")
 
