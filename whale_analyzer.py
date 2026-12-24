@@ -588,7 +588,7 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting BTC TRAP DETECTOR V6 — 15m only")
+    log("Starting BTC TRAP DETECTOR V7 — 15m only")
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Secrets تلگرام ناقص است")
 
