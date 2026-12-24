@@ -157,6 +157,13 @@ def get_market():
 
     # The last Binance kline is still forming; never use it for a signal.
     rows = raw[:-1]
+    now_ms = int(time.time() * 1000)
+    latest_closed_time = int(rows[-1][0]) + 15 * 60 * 1000
+    if now_ms - latest_closed_time > 30 * 60 * 1000:
+        raise RuntimeError("آخرین کندل بسته‌شده ۱۵ دقیقه بیش از حد قدیمی است؛ سیگنال صادر نشد")
+    for previous_row, current_row in zip(rows, rows[1:]):
+        if int(current_row[0]) - int(previous_row[0]) != 15 * 60 * 1000:
+            raise RuntimeError("بین کندل‌های ۱۵ دقیقه‌ای شکاف داده وجود دارد؛ تحلیل متوقف شد")
     candles = []
     for row in rows:
         candles.append({
