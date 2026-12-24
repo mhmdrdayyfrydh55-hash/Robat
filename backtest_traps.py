@@ -1,11 +1,11 @@
 import os
 import time
-
-# Silence per-candle confirmation diagnostics during historical simulation.
-detector.LOG_CONFIRMATION = False
 from datetime import datetime, timezone
 
 import whale_analyzer as detector
+
+# Silence per-candle confirmation diagnostics during historical simulation.
+detector.LOG_CONFIRMATION = False
 
 DAYS = int(os.getenv("BACKTEST_DAYS", "90"))
 LIMIT = 1000
