@@ -442,7 +442,6 @@ def analyze_traps(candles, context=None, min_score=3, min_gap=2):
         "candle_time": last["time"],
         "book_imbalance": context.get("book_imbalance"),
         "trade_delta": context.get("trade_delta"),
-        "open_interest": context.get("open_interest"),
         "funding": context.get("funding"),
         "funding_source": context.get("funding_source"),
         "open_interest": context.get("open_interest"),
