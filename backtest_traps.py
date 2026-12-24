@@ -1014,6 +1014,252 @@ def research_robustness(candles):
         FEE_PER_SIDE, SLIPPAGE_PER_SIDE = original_fee, original_slippage
 
 
+
+def _ema_series(values, period):
+    out = [None] * len(values)
+    if len(values) < period:
+        return out
+    alpha = 2.0 / (period + 1.0)
+    value = sum(values[:period]) / period
+    out[period - 1] = value
+    for i in range(period, len(values)):
+        value = alpha * values[i] + (1.0 - alpha) * value
+        out[i] = value
+    return out
+
+
+def _rsi_series(values, period=14):
+    out = [None] * len(values)
+    if len(values) <= period:
+        return out
+    gains = [max(values[i] - values[i - 1], 0.0) for i in range(1, len(values))]
+    losses = [max(values[i - 1] - values[i], 0.0) for i in range(1, len(values))]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    def calc(g, l):
+        if l == 0:
+            return 100.0 if g > 0 else 50.0
+        rs = g / l
+        return 100.0 - 100.0 / (1.0 + rs)
+    out[period] = calc(avg_gain, avg_loss)
+    for i in range(period + 1, len(values)):
+        avg_gain = (avg_gain * (period - 1) + gains[i - 1]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i - 1]) / period
+        out[i] = calc(avg_gain, avg_loss)
+    return out
+
+
+def _atr_series(candles, period=14):
+    out = [None] * len(candles)
+    trs = []
+    for i, c in enumerate(candles):
+        prev = candles[i - 1]["close"] if i else c["close"]
+        trs.append(max(c["high"] - c["low"], abs(c["high"] - prev), abs(c["low"] - prev)))
+    if len(trs) <= period:
+        return out
+    value = sum(trs[1:period + 1]) / period
+    out[period] = value
+    for i in range(period + 1, len(trs)):
+        value = (value * (period - 1) + trs[i]) / period
+        out[i] = value
+    return out
+
+
+def _strategy_signal(kind, i, candles, indicators, params):
+    close = candles[i]["close"]
+    prev = candles[i - 1]["close"]
+    ema_fast, ema_slow, rsi, atr, sma, std = indicators
+    if atr[i] is None or atr[i] <= 0 or rsi[i] is None or ema_slow[i] is None:
+        return None
+    side = None
+    if kind == "trend_pullback":
+        if ema_fast[i] > ema_slow[i] and close > ema_fast[i] and prev <= ema_fast[i - 1] and 48 <= rsi[i] <= 68:
+            side = "LONG"
+        elif ema_fast[i] < ema_slow[i] and close < ema_fast[i] and prev >= ema_fast[i - 1] and 32 <= rsi[i] <= 52:
+            side = "SHORT"
+    elif kind == "donchian":
+        lookback = params["lookback"]
+        if i <= lookback:
+            return None
+        upper = max(x["high"] for x in candles[i - lookback:i])
+        lower = min(x["low"] for x in candles[i - lookback:i])
+        if close > upper and ema_fast[i] > ema_slow[i]:
+            side = "LONG"
+        elif close < lower and ema_fast[i] < ema_slow[i]:
+            side = "SHORT"
+    elif kind == "mean_reversion":
+        if sma[i] is None or std[i] is None or std[i] <= 0:
+            return None
+        z = (close - sma[i]) / std[i]
+        if z <= -params["z"] and rsi[i] <= params["rsi_low"] and abs(ema_fast[i] - ema_slow[i]) / close < 0.012:
+            side = "LONG"
+        elif z >= params["z"] and rsi[i] >= params["rsi_high"] and abs(ema_fast[i] - ema_slow[i]) / close < 0.012:
+            side = "SHORT"
+    elif kind == "momentum":
+        lookback = params["lookback"]
+        if i <= lookback:
+            return None
+        move = close / candles[i - lookback]["close"] - 1.0
+        if move >= params["move"] and ema_fast[i] > ema_slow[i] and rsi[i] < 78:
+            side = "LONG"
+        elif move <= -params["move"] and ema_fast[i] < ema_slow[i] and rsi[i] > 22:
+            side = "SHORT"
+    elif kind == "volatility_breakout":
+        if i < 20:
+            return None
+        upper = max(x["high"] for x in candles[i - 20:i])
+        lower = min(x["low"] for x in candles[i - 20:i])
+        avg_vol = sum(x["volume"] for x in candles[i - 20:i]) / 20.0
+        vol_ratio = candles[i]["volume"] / avg_vol if avg_vol else 0.0
+        if close > upper and vol_ratio >= params["vol"] and ema_fast[i] > ema_slow[i]:
+            side = "LONG"
+        elif close < lower and vol_ratio >= params["vol"] and ema_fast[i] < ema_slow[i]:
+            side = "SHORT"
+    return side
+
+
+def simulate_strategy_family(candles, kind, params):
+    """Causal bar-close signal, next-open entry, ATR bracket, conservative stop-first."""
+    closes = [x["close"] for x in candles]
+    highs = [x["high"] for x in candles]
+    lows = [x["low"] for x in candles]
+    fast = _ema_series(closes, params.get("fast", 20))
+    slow = _ema_series(closes, params.get("slow", 50))
+    rsi = _rsi_series(closes, params.get("rsi_period", 14))
+    atr = _atr_series(candles, 14)
+    mean_period = params.get("mean_period", 30)
+    sma, std = [None] * len(candles), [None] * len(candles)
+    for i in range(mean_period - 1, len(candles)):
+        window = closes[i - mean_period + 1:i + 1]
+        avg = sum(window) / mean_period
+        sma[i] = avg
+        std[i] = (sum((x - avg) ** 2 for x in window) / mean_period) ** 0.5
+    indicators = (fast, slow, rsi, atr, sma, std)
+    trades = []
+    i = max(params.get("slow", 50), mean_period, 25) + 2
+    while i < len(candles) - 2:
+        side = _strategy_signal(kind, i, candles, indicators, params)
+        if side is None or atr[i] is None:
+            i += 1
+            continue
+        entry_i = i + 1
+        entry = candles[entry_i]["open"]
+        risk = atr[i] * params["stop"]
+        if risk <= 0 or entry <= 0:
+            i += 1
+            continue
+        if side == "LONG":
+            stop, target = entry - risk, entry + risk * params["rr"]
+        else:
+            stop, target = entry + risk, entry - risk * params["rr"]
+        exit_i = min(len(candles) - 1, entry_i + params["hold"])
+        exit_price, reason = candles[exit_i]["close"], "time"
+        actual_exit_i = exit_i
+        for k in range(entry_i, exit_i + 1):
+            bar = candles[k]
+            if side == "LONG":
+                hit_stop, hit_target = bar["low"] <= stop, bar["high"] >= target
+            else:
+                hit_stop, hit_target = bar["high"] >= stop, bar["low"] <= target
+            if hit_stop:
+                exit_price, reason, actual_exit_i = stop, "stop", k
+                break
+            if hit_target:
+                exit_price, reason, actual_exit_i = target, "target", k
+                break
+        net = net_return(side, entry, exit_price)
+        trades.append({
+            "signal": side, "entry_time": candles[entry_i]["time"],
+            "exit_time": candles[actual_exit_i]["time"], "net": net,
+            "reason": reason, "kind": kind,
+        })
+        i = actual_exit_i + 1
+    return trades
+
+
+def research_strategy_zoo(candles):
+    """Compare distinct strategy families using strictly chronological train/test folds."""
+    print("--- آزمایشگاه استراتژی‌ها: پنج خانواده مستقل، انتخاب فقط با داده گذشته ---")
+    families = {
+        "trend_pullback": [
+            {"fast": 20, "slow": 50, "stop": 1.5, "rr": 2.0, "hold": 24},
+            {"fast": 9, "slow": 35, "stop": 1.8, "rr": 2.2, "hold": 32},
+            {"fast": 20, "slow": 100, "stop": 2.0, "rr": 2.5, "hold": 40},
+        ],
+        "donchian": [
+            {"fast": 20, "slow": 50, "lookback": 20, "stop": 1.5, "rr": 2.0, "hold": 24},
+            {"fast": 20, "slow": 100, "lookback": 40, "stop": 2.0, "rr": 2.5, "hold": 40},
+        ],
+        "mean_reversion": [
+            {"fast": 10, "slow": 40, "z": 1.5, "rsi_low": 35, "rsi_high": 65, "mean_period": 30, "stop": 1.5, "rr": 1.2, "hold": 16},
+            {"fast": 10, "slow": 50, "z": 2.0, "rsi_low": 30, "rsi_high": 70, "mean_period": 40, "stop": 1.8, "rr": 1.5, "hold": 24},
+        ],
+        "momentum": [
+            {"fast": 9, "slow": 35, "lookback": 4, "move": 0.003, "stop": 1.5, "rr": 2.0, "hold": 16},
+            {"fast": 20, "slow": 50, "lookback": 8, "move": 0.006, "stop": 2.0, "rr": 2.5, "hold": 32},
+        ],
+        "volatility_breakout": [
+            {"fast": 20, "slow": 50, "vol": 1.3, "stop": 1.5, "rr": 2.0, "hold": 16},
+            {"fast": 20, "slow": 100, "vol": 1.6, "stop": 2.0, "rr": 2.5, "hold": 24},
+        ],
+    }
+    folds = ((0.50, 0.65), (0.65, 0.80), (0.80, 0.95))
+    all_oos = {}
+    for family, configs in families.items():
+        family_oos = []
+        print(f"خانواده: {family}")
+        for fold_no, (train_frac, test_frac) in enumerate(folds, 1):
+            train_end = int(len(candles) * train_frac)
+            test_end = int(len(candles) * test_frac)
+            train = candles[:train_end]
+            # 250-bar warmup is included, but only trades entered after split count.
+            test = candles[max(0, train_end - 250):test_end]
+            candidates = []
+            for params in configs:
+                trades = simulate_strategy_family(train, family, params)
+                stats = _trade_metrics(trades)
+                if stats["n"] >= 25 and stats["avg"] > 0 and stats["pf"] >= 1.10:
+                    candidates.append((stats["avg"], params, stats))
+            if not candidates:
+                print(f"  fold {fold_no}: آموزش هیچ پیکربندی با n>=25، میانگین مثبت و PF>=1.10 پیدا نکرد؛ رد.")
+                continue
+            _, selected, train_stats = max(candidates, key=lambda x: x[0])
+            out = simulate_strategy_family(test, family, selected)
+            split_time = candles[train_end]["time"]
+            out = [t for t in out if t["entry_time"] >= split_time]
+            stats = _trade_metrics(out)
+            family_oos.extend(out)
+            print(
+                f"  fold {fold_no}: train n={train_stats['n']} avg={train_stats['avg']*100:+.3f}% PF={train_stats['pf']:.2f} | "
+                f"OOS n={stats['n']} avg={stats['avg']*100:+.3f}% compound={stats['compound']*100:+.2f}% "
+                f"DD={stats['dd']*100:.2f}% PF={stats['pf']:.2f}"
+            )
+        all_oos[family] = family_oos
+        m = _trade_metrics(family_oos)
+        print(
+            f"  جمع خارج‌نمونه {family}: n={m['n']} win={m['win']*100:.1f}% "
+            f"avg={m['avg']*100:+.3f}% compound={m['compound']*100:+.2f}% "
+            f"DD={m['dd']*100:.2f}% PF={m['pf']:.2f} max_loss_streak={m['max_loss_streak']}"
+        )
+    ranked = sorted(
+        (( _trade_metrics(v)["avg"], k, _trade_metrics(v)) for k, v in all_oos.items()),
+        reverse=True,
+    )
+    print("--- رتبه‌بندی نهایی صرفاً بر اساس معاملات خارج از نمونه ---")
+    for _, name, m in ranked:
+        print(f"{name}: n={m['n']} avg={m['avg']*100:+.3f}% PF={m['pf']:.2f} compound={m['compound']*100:+.2f}%")
+    if not ranked or ranked[0][2]["n"] < 60 or ranked[0][2]["avg"] <= 0 or ranked[0][2]["pf"] < 1.10:
+        print("حکم آزمایشگاه: فعلاً هیچ خانواده‌ای شایسته سیگنال زنده نیست؛ قفل حفظ شود.")
+    else:
+        best_name, best = ranked[0][1], ranked[0][2]
+        ci = _bootstrap_mean_ci([t["net"] for t in all_oos[best_name]])
+        if ci and ci[0] > 0:
+            print(f"حکم آزمایشگاه: {best_name} فقط نامزد paper trading است؛ bootstrap CI پایین مثبت. معامله زنده همچنان نیازمند آزمون forward است.")
+        else:
+            print(f"حکم آزمایشگاه: {best_name} برنده نسبی است اما برتری آماری اثبات نشد؛ فقط پژوهشی.")
+
+
+
 def main():
     validate_accounting()
     validate_intrabar_pressure()
@@ -1100,6 +1346,7 @@ def main():
     research_donchian(candles)
     research_trend_pullback(candles)
     research_robustness(candles)
+    research_strategy_zoo(candles)
     print("--- محدودیت‌ها ---")
     print("بخش ۳۰٪ پایانی جداگانه گزارش می‌شود؛ این holdout ساده است، نه تضمین تعمیم‌پذیری.")
     print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش، معاملات لحظه‌ای و لیکوییدیشن تاریخی وارد بک‌تست نشده‌اند.")
