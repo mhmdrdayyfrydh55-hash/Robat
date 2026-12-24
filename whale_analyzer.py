@@ -23,6 +23,9 @@ STATE_PATH = "signal_state.json"
 REPORT_INTERVAL_SECONDS = 900
 TIMEOUT = 15
 LOG_CONFIRMATION = True
+# Fail closed: live entry decisions stay disabled until a profitable, realistic
+# out-of-sample validation has been demonstrated and explicitly enabled.
+LIVE_SIGNALS_ENABLED = os.getenv("LIVE_SIGNALS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7.4/1.0", "Accept": "application/json"})
@@ -791,13 +794,22 @@ def main():
         state, analysis["candidate"], analysis["candle_time"]
     )
 
-    if not is_new_closed_candle:
+    # The current candle-only holdout is materially loss-making. Do not expose
+    # unvalidated LONG/SHORT calls as actionable signals by default.
+    if not LIVE_SIGNALS_ENABLED:
+        final_signal = "WAIT"
+        changed = False
+        analysis["reasons"] = [
+            "سیگنال ورود فعلاً قفل است: استراتژی در بک‌تست خارج از نمونه سوددهی خالص نشان نداده؛ این گزارش فقط پایش بازار است"
+        ]
+
+    if not is_new_closed_candle and LIVE_SIGNALS_ENABLED:
         analysis["reasons"] = [
             "کندل ۱۵ دقیقه‌ای جدیدی بسته نشده؛ تصمیم تأییدشده قبلی حفظ شده و این گزارش سیگنال ورود تازه نیست"
         ]
         analysis["trap"] = "در انتظار بسته‌شدن کندل ۱۵ دقیقه‌ای جدید"
 
-    elif final_signal == "WAIT" and analysis["candidate"] in ("LONG", "SHORT"):
+    elif LIVE_SIGNALS_ENABLED and final_signal == "WAIT" and analysis["candidate"] in ("LONG", "SHORT"):
         analysis["reasons"] = [
             "جهت جدید هنوز تأیید نشده؛ برای جلوگیری از تغییر عجولانه سیگنال صبر کن"
         ]
