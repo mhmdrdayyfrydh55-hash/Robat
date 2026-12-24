@@ -1,6 +1,10 @@
 name: BTC Global Futures Order Flow
 
 on:
+  push:
+    paths:
+      - "futures_flow.py"
+      - ".github/workflows/futures_flow.yml"
   workflow_dispatch:
   schedule:
     - cron: "*/5 * * * *"
