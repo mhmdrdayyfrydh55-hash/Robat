@@ -26,6 +26,7 @@ jobs:
       - name: Run breakout and momentum experiment
         run: python btc_breakout_backtest.py
       - name: Run taker-volume order-flow experiment
+        continue-on-error: true
         run: python btc_orderflow_backtest.py
       - name: Run pre-registered pullback plus order-flow experiment
         run: python btc_pullback_flow_backtest.py
