@@ -6,7 +6,7 @@ import math
 import requests
 from datetime import datetime, timezone
 
-# BTC TRAP DETECTOR V7.2
+# BTC TRAP DETECTOR V7.3
 # One timeframe only: CLOSED 15-minute Binance candles.
 # Detects liquidity sweeps, failed breakouts, rejection/absorption-like candles,
 # and confirms direction without instant LONG <-> SHORT flips.
@@ -434,6 +434,46 @@ def analyze_traps(candles, context=None, min_score=3, min_gap=2):
     }
 
 
+def detect_intrabar_pressure(price, candles, analysis):
+    """Early warning from live ticker versus the latest CLOSED 15m candle.
+    This is a risk alert, not a LONG/SHORT entry signal.
+    """
+    last_close = candles[-1]["close"]
+    if not last_close or last_close <= 0:
+        return {"direction": "NONE", "move_pct": 0.0, "level_break": False,
+                "severity": "NONE"}
+
+    tr_values = []
+    for i in range(-14, 0):
+        c = candles[i]
+        pclose = candles[i - 1]["close"]
+        tr_values.append(max(c["high"] - c["low"],
+                             abs(c["high"] - pclose),
+                             abs(c["low"] - pclose)))
+    atr = sum(tr_values) / len(tr_values)
+    move = (price - last_close) / last_close
+    prior_high = analysis["prior_high"]
+    prior_low = analysis["prior_low"]
+
+    # ATR-scaled thresholds adapt to volatility, with percentage floors
+    # to avoid alerts on ordinary BTC noise.
+    down_threshold = max(0.0035, 0.75 * atr / last_close)
+    up_threshold = max(0.0035, 0.75 * atr / last_close)
+    down_break = price < prior_low - max(0.0015 * prior_low, 0.25 * atr)
+    up_break = price > prior_high + max(0.0015 * prior_high, 0.25 * atr)
+
+    if move <= -down_threshold or down_break:
+        severity = "STRONG" if move <= -max(0.0075, 1.5 * atr / last_close) or down_break else "EARLY"
+        return {"direction": "DOWN", "move_pct": move * 100.0,
+                "level_break": down_break, "severity": severity}
+    if move >= up_threshold or up_break:
+        severity = "STRONG" if move >= max(0.0075, 1.5 * atr / last_close) or up_break else "EARLY"
+        return {"direction": "UP", "move_pct": move * 100.0,
+                "level_break": up_break, "severity": severity}
+    return {"direction": "NONE", "move_pct": move * 100.0,
+            "level_break": False, "severity": "NONE"}
+
+
 def default_state():
     return {
         "confirmed_signal": "WAIT",
@@ -445,6 +485,7 @@ def default_state():
         "last_sent_time": 0,
         "telegram_update_offset": 0,
         "strategy_version": "V7_15M",
+        "last_intrabar_alert": "NONE",
     }
 
 
@@ -609,16 +650,38 @@ def signal_label(signal):
     return "⚪ صبر کن"
 
 
-def make_report(price, analysis, final_signal, changed):
+def make_report(price, analysis, final_signal, changed, intrabar=None):
     reason = "؛ ".join(analysis["reasons"])
     volume = analysis["volume_ratio"]
     taker = analysis["taker_buy_share"] * 100.0
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    intrabar = intrabar or {"direction": "NONE", "move_pct": 0.0,
+                            "level_break": False, "severity": "NONE"}
+    if intrabar["direction"] == "DOWN":
+        alert_text = "🔴 هشدار فشار فروش لحظه‌ای"
+        alert_detail = f"افت {abs(intrabar['move_pct']):.2f}٪ از بسته‌شدن کندل قبلی"
+        if intrabar["level_break"]:
+            alert_detail += "؛ شکست کف محدوده اخیر"
+        if intrabar["severity"] == "STRONG":
+            alert_detail += "؛ فشار شدید"
+    elif intrabar["direction"] == "UP":
+        alert_text = "🟢 هشدار فشار خرید لحظه‌ای"
+        alert_detail = f"رشد {abs(intrabar['move_pct']):.2f}٪ از بسته‌شدن کندل قبلی"
+        if intrabar["level_break"]:
+            alert_detail += "؛ شکست سقف محدوده اخیر"
+        if intrabar["severity"] == "STRONG":
+            alert_detail += "؛ فشار شدید"
+    else:
+        alert_text = "⚪ فشار لحظه‌ای غیرعادی شناسایی نشد"
+        alert_detail = "قیمت نسبت به آخرین کندل بسته‌شده در محدوده هشدار نیست"
     lines = [
-        "🐋 رادار تله بیت‌کوین | نسخه ۷.۲",
+        "🐋 رادار تله بیت‌کوین | نسخه ۷.۳",
         "━━━━━━━━━━━━━━━━━━",
         f"🕒 {stamp}",
         f"💰 قیمت لحظه‌ای: {price:,.2f} تتر",
+        alert_text,
+        f"⚡ {alert_detail}",
+        "⚠️ هشدار لحظه‌ای به‌تنهایی سیگنال ورود شرت/لانگ نیست؛ منتظر تأیید کندل بمان.",
         "",
         f"🎯 آخرین تصمیم تأییدشده: {signal_label(final_signal)}",
         f"🔎 دلیل: {reason}",
@@ -678,12 +741,13 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting BTC TRAP DETECTOR V7.2 — 15m only")
+    log("Starting BTC TRAP DETECTOR V7.3 — 15m + live pressure alert")
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Secrets تلگرام ناقص است")
 
     candles, price, context = get_market()
     analysis = analyze_traps(candles, context)
+    intrabar = detect_intrabar_pressure(price, candles, analysis)
     state = load_state()
     manual = telegram_manual_request(state)
     previous = state.get("confirmed_signal", "WAIT")
@@ -705,10 +769,12 @@ def main():
 
     now = int(time.time())
     due = now - int(state.get("last_sent_time", 0)) >= REPORT_INTERVAL_SECONDS
-    should_send = manual or changed or due
+    alert_key = intrabar["direction"] + "_" + intrabar["severity"] if intrabar["direction"] != "NONE" else "NONE"
+    alert_changed = alert_key != state.get("last_intrabar_alert", "NONE")
+    should_send = manual or changed or due or alert_changed
 
     report = make_report(price, analysis, final_signal,
-                         changed or previous != final_signal)
+                         changed or previous != final_signal, intrabar)
     log("\n" + report + "\n")
 
     if should_send:
@@ -717,6 +783,7 @@ def main():
         state["last_sent_signal"] = final_signal
         state["last_sent_time"] = now
 
+    state["last_intrabar_alert"] = alert_key
     save_state(state)
 
 
