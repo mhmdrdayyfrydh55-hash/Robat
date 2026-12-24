@@ -775,6 +775,9 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
         int(analysis.get("candle_time", 0)) / 1000, timezone.utc
     ).strftime("%Y-%m-%d %H:%M UTC")
     reasons = analysis.get("reasons") or ["دلیل مشخصی ثبت نشده"]
+    raw_reasons = analysis.get("raw_reasons") or ["دلیل مشخصی ثبت نشده"]
+    raw_candidate = analysis.get("raw_candidate", analysis.get("candidate", "WAIT"))
+    candidate_label = {"LONG": "🟢 نامزد خرید", "SHORT": "🔴 نامزد فروش"}.get(raw_candidate, "⚪ بدون نامزد ورود")
     intrabar = intrabar or {}
     pressure = intrabar.get("direction", "NONE")
     pressure_label = {"UP": "فشار صعودی", "DOWN": "فشار نزولی"}.get(pressure, "بدون فشار سریع")
@@ -783,6 +786,7 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
         f"💵 قیمت لحظه‌ای Binance: {price:,.2f} USDT",
         f"🕒 کندل بسته‌شده: {candle_time}",
         "",
+        f"🧪 ارزیابی خام الگوریتم: {candidate_label} (صرفاً پژوهشی)",
         "🧭 وضعیت ساختار بازار:",
         f"• روند ۱ساعته/۴ساعته: {analysis.get('higher_timeframe_trend', 'نامشخص')}",
         f"• امتیاز خریدار: {analysis.get('long_score', 0)} | امتیاز فروشنده: {analysis.get('short_score', 0)}",
@@ -795,7 +799,10 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
         "",
         "🔎 دلایل تصمیم:",
     ]
-    lines.extend(f"• {reason}" for reason in reasons[:4])
+    lines.append("دلایل نامزد خام:")
+    lines.extend(f"• {reason}" for reason in raw_reasons[:3])
+    lines.append("وضعیت ایمنی:")
+    lines.extend(f"• {reason}" for reason in reasons[:3])
     if analysis.get("flow_conflict"):
         lines.append("⚠️ جریان معاملات و دفتر سفارش با هم تعارض دارند.")
     lines.extend([
@@ -847,6 +854,8 @@ def main():
 
     candles, price, context = get_market()
     analysis = analyze_traps(candles, context)
+    analysis["raw_candidate"] = analysis["candidate"]
+    analysis["raw_reasons"] = list(analysis.get("reasons") or [])
     intrabar = detect_intrabar_pressure(price, candles, analysis)
     state = load_state()
     manual = telegram_manual_request(state)
@@ -886,7 +895,9 @@ def main():
     due = now - int(state.get("last_sent_time", 0)) >= REPORT_INTERVAL_SECONDS
     alert_key = intrabar["direction"] + "_" + intrabar["severity"] if intrabar["direction"] != "NONE" else "NONE"
     alert_changed = alert_key != state.get("last_intrabar_alert", "NONE")
-    should_send = manual or changed or due or alert_changed
+    # Keep scheduled Telegram reports on the 15-minute cadence; pressure changes
+    # are included in the next report instead of causing extra messages.
+    should_send = manual or changed or due
 
     report = make_report(price, analysis, final_signal,
                          changed or previous != final_signal, intrabar)
