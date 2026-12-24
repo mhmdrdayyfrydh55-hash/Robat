@@ -1,5 +1,8 @@
 import os
 import time
+
+# Silence per-candle confirmation diagnostics during historical simulation.
+detector.LOG_CONFIRMATION = False
 from datetime import datetime, timezone
 
 import whale_analyzer as detector
@@ -26,7 +29,7 @@ def fetch_history(days=DAYS):
         if not batch:
             break
         rows.extend(batch)
-        cursor = int(batch[-1][0]) + 5 * 60 * 1000
+        cursor = int(batch[-1][0]) + 15 * 60 * 1000
         if len(batch) < LIMIT:
             break
         time.sleep(0.15)
@@ -60,7 +63,7 @@ def net_return(signal, raw_entry, raw_exit):
     return gross - (2.0 * FEE_PER_SIDE)
 
 
-def simulate(candles, horizon):
+def simulate(candles, horizon, min_score=3, min_gap=2):
     state = detector.default_state()
     trades = []
     position = None
@@ -91,7 +94,7 @@ def simulate(candles, horizon):
             position = None
 
         window = candles[max(0, i - 159):i + 1]
-        analysis = detector.analyze_traps(window)
+        analysis = detector.analyze_traps(window, min_score=min_score, min_gap=min_gap)
         signal, changed = detector.confirm_signal(
             state, analysis["candidate"], analysis["candle_time"]
         )
@@ -121,8 +124,8 @@ def simulate(candles, horizon):
     return trades, max_drawdown, skipped_while_in_position
 
 
-def report(candles, horizon, label='کل داده'):
-    trades, max_dd, skipped = simulate(candles, horizon)
+def report(candles, horizon, label='کل داده', min_score=3, min_gap=2):
+    trades, max_dd, skipped = simulate(candles, horizon, min_score=min_score, min_gap=min_gap)
     if not trades:
         print(f"{label} | {horizon * 15:>2}m | معامله کامل‌شده‌ای وجود ندارد")
         return
@@ -190,12 +193,45 @@ def main():
     print("--- بخش پایانی ۳۰٪ (خارج از نمونه زمانی) ---")
     for horizon in HORIZONS:
         report(test, horizon, "۳۰٪ آخر")
+    print("--- انتخاب آستانه فقط با ۷۰٪ اول؛ آزمون روی ۳۰٪ پایانی ---")
+    threshold_grid = ((3, 2), (4, 2), (4, 3), (5, 2), (5, 3), (6, 3))
+    candidates = []
+    for min_score, min_gap in threshold_grid:
+        trades, _, _ = simulate(train, 1, min_score=min_score, min_gap=min_gap)
+        if len(trades) < 30:
+            print(f"آستانه امتیاز={min_score} فاصله={min_gap}: نمونه ناکافی ({len(trades)} معامله)")
+            continue
+        avg_net = sum(t["net"] for t in trades) / len(trades)
+        win_rate = sum(t["net"] > 0 for t in trades) / len(trades)
+        candidates.append((avg_net, min_score, min_gap, len(trades), win_rate))
+        print(
+            f"آستانه امتیاز={min_score} فاصله={min_gap} | "
+            f"معامله={len(trades)} | برد={win_rate*100:.1f}% | "
+            f"میانگین خالص={avg_net*100:+.3f}%"
+        )
+    if candidates:
+        best = max(candidates, key=lambda item: item[0])
+        _, best_score, best_gap, best_count, best_win = best
+        print(
+            f"تنظیم منتخب صرفاً بر اساس ۷۰٪ اول: امتیاز={best_score}، "
+            f"فاصله={best_gap}؛ تعداد آموزش={best_count}، برد آموزش={best_win*100:.1f}%"
+        )
+        if best[0] <= 0:
+            print("هشدار: حتی بهترین تنظیم در داده آموزشی امید ریاضی خالص مثبت ندارد؛ تنظیم منتخب، سیگنال قابل معامله محسوب نمی‌شود.")
+        for horizon in HORIZONS:
+            report(
+                test, horizon, f"۳۰٪ آزمون با آستانه {best_score}/{best_gap}",
+                min_score=best_score, min_gap=best_gap
+            )
+    else:
+        print("هیچ تنظیمی با حداقل ۳۰ معامله در داده آموزشی پیدا نشد؛ نتیجه قابل ارزیابی نیست.")
     print("--- محدودیت‌ها ---")
     print("بخش ۳۰٪ پایانی جداگانه گزارش می‌شود؛ این holdout ساده است، نه تضمین تعمیم‌پذیری.")
     print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش، معاملات لحظه‌ای و لیکوییدیشن تاریخی وارد بک‌تست نشده‌اند.")
     print("کارمزد و لغزش فرضی‌اند؛ قبل از تصمیم واقعی باید با هزینه واقعی حساب KCEX جایگزین شوند.")
     print("عملکرد لانگ و شرت جداگانه گزارش می‌شود؛ نتایج هر سمت برای تشخیص ضعف است، نه انتخاب دلخواه سمت سودده.")
-    print("این بک‌تست سود آینده را تضمین نمی‌کند و هنوز آزمون خارج از نمونه نیست.")
+    print("آستانه‌ها فقط با ۷۰٪ ابتدایی انتخاب می‌شوند؛ ۳۰٪ پایانی برای ارزیابی جدا نگه داشته می‌شود.")
+    print("این بک‌تست سود آینده را تضمین نمی‌کند و آزمون تاریخی جایگزین اجرای آزمایشی زنده نیست.")
 
 
 if __name__ == "__main__":
