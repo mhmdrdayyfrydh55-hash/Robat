@@ -765,7 +765,7 @@ def signal_label(signal):
 
 def make_report(price, analysis, final_signal, changed, intrabar=None):
     """Show the three allowed choices together, then the final decision."""
-    return "\\n".join([
+    return "\n".join([
         "🟢 خرید",
         "🔴 فروش",
         "⚪ صبر کن",
