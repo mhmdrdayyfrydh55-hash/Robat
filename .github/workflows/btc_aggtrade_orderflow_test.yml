@@ -1,0 +1,21 @@
+name: BTC Real AggTrade Order Flow Test
+on:
+  push:
+    paths:
+      - "btc_aggtrade_orderflow_test.py"
+      - ".github/workflows/btc_aggtrade_orderflow_test.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  orderflow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m py_compile btc_aggtrade_orderflow_test.py
+      - name: Download real aggregate trades and test fixed order-flow hypotheses
+        run: python -u btc_aggtrade_orderflow_test.py
