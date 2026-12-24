@@ -1,17 +1,17 @@
-name: BTC INTELLIGENCE V4
+name: BTC INTELLIGENCE V7 - 15m
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
   schedule:
-    - cron: "*/1 * * * *"
+    - cron: "*/5 * * * *"
 
 permissions:
   contents: write
 
 concurrency:
-  group: btc-intelligence-v4
+  group: btc-intelligence-v7-15m
   cancel-in-progress: false
 
 jobs:
