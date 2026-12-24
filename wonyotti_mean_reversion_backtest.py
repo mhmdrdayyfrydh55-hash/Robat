@@ -4,7 +4,9 @@ import math, time
 from datetime import datetime, timezone
 import requests
 
-API = "https://fapi.binance.com/fapi/v1/klines"
+# Spot OHLCV proxy: USD-M futures endpoint returns HTTP 451 on the GitHub runner.
+# This is not a futures backtest and excludes funding/basis effects.
+API = "https://data-api.binance.vision/api/v3/klines"
 SYMBOL = "BTCUSDT"
 START = int(datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
 END = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp() * 1000)
@@ -12,27 +14,23 @@ ROUND_TRIP_COST = 0.0012
 ENTRY_SLIPPAGE = 0.0002
 STOP_PCT = 0.04
 S = requests.Session()
-S.headers["User-Agent"] = "Robat-Wonyotti-Research/1.1"
+S.headers["User-Agent"] = "Robat-Wonyotti-Research/1.2"
 
 def fetch(interval):
     rows, cursor = [], START
     while cursor < END:
         r = S.get(API, params={"symbol": SYMBOL, "interval": interval,
-                               "startTime": cursor, "endTime": END, "limit": 1500}, timeout=30)
+                               "startTime": cursor, "endTime": END, "limit": 1000}, timeout=30)
         r.raise_for_status()
         batch = r.json()
-        if not batch:
-            break
+        if not batch: break
         rows.extend((int(x[0]), float(x[1]), float(x[2]), float(x[3]), float(x[4])) for x in batch)
         nxt = int(batch[-1][0]) + 1
-        if nxt <= cursor:
-            raise RuntimeError("Pagination stalled")
+        if nxt <= cursor: raise RuntimeError("Pagination stalled")
         cursor = nxt
-        if len(batch) < 1500:
-            break
+        if len(batch) < 1000: break
         time.sleep(0.08)
-    if not rows:
-        raise RuntimeError(f"No {interval} data returned")
+    if not rows: raise RuntimeError(f"No {interval} data returned")
     print(f"DATA {interval}: {len(rows)} bars; {datetime.fromtimestamp(rows[0][0]/1000, timezone.utc)} -> {datetime.fromtimestamp(rows[-1][0]/1000, timezone.utc)}", flush=True)
     return rows
 
@@ -85,7 +83,6 @@ def backtest(h1,signals,mids):
         if pos:
             side,entry,stop=pos["side"],pos["entry"],pos["stop"]
             reason=px=None
-            # Conservative ambiguity rule: if stop and target both touch, stop is filled first.
             if side=="LONG" and lo<=stop: reason,px="STOP",stop
             elif side=="SHORT" and hi>=stop: reason,px="STOP",stop
             if reason is None and ts in mids:
@@ -94,8 +91,7 @@ def backtest(h1,signals,mids):
                 elif side=="SHORT" and lo<=target: reason,px="MID_BB",target
             if reason:
                 gross=px/entry-1 if side=="LONG" else entry/px-1
-                net=gross-ROUND_TRIP_COST
-                trades.append((pos["entry_ts"],ts,side,net,reason))
+                trades.append((pos["entry_ts"],ts,side,gross-ROUND_TRIP_COST,reason))
                 pos=None
         if pos is None and ts in signals:
             side=signals[ts]
@@ -130,6 +126,6 @@ def main():
       ("VALIDATION_2024",datetime(2024,1,1,tzinfo=timezone.utc),datetime(2025,1,1,tzinfo=timezone.utc)),
       ("OOS_2025_2026",datetime(2025,1,1,tzinfo=timezone.utc),datetime(2026,12,1,tzinfo=timezone.utc))]
     for name,a,b in cuts: report(name,trades,int(a.timestamp()*1000),int(b.timestamp()*1000))
-    print("RULES: 4h BB(20,2) touch + RSI14 <40/>60 + 1h close aligned with EMA20; enter next 1h open; exit when 1h range touches latest completed 4h BB midline; stop 4%; 1x; one position; no averaging down; 0.12% round-trip costs + 0.02% entry slippage. Research approximation only, not Wonyotti's actual strategy.",flush=True)
+    print("DATA CAVEAT: Binance spot candles are used as a proxy because USD-M futures endpoint returned HTTP 451; this does not reproduce BitMEX perpetual execution, funding, maker fills, or order queue. RULES: 4h BB(20,2) touch + RSI14 <40/>60 + 1h close aligned with EMA20; enter next 1h open; exit when 1h range touches latest completed 4h BB midline; stop 4%; 1x; one position; no averaging down; 0.12% round-trip costs + 0.02% entry slippage. Research approximation only, not Wonyotti's actual strategy.",flush=True)
 
 if __name__=="__main__": main()
