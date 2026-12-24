@@ -159,25 +159,9 @@ def get_microstructure(price, closed_candle_start_ms):
     if context["open_interest"] is not None:
         context["open_interest_source"] = "Binance"
 
-    # GitHub-hosted runners may receive HTTP 451 from Binance Futures.
-    # Public Bybit linear tickers are a clearly labeled fallback, not KCEX data.
-    if context["open_interest"] is None or context["funding"] is None:
-        bybit = optional_json(
-            "https://api.bybit.com/v5/market/tickers",
-            {"category": "linear", "symbol": SYMBOL},
-        )
-        if isinstance(bybit, dict) and bybit.get("retCode") == 0:
-            items = (bybit.get("result") or {}).get("list") or []
-            if items:
-                item = items[0]
-                if context["open_interest"] is None:
-                    context["open_interest"] = safe_float(item.get("openInterest"))
-                    if context["open_interest"] is not None:
-                        context["open_interest_source"] = "Bybit"
-                if context["funding"] is None:
-                    context["funding"] = safe_float(item.get("fundingRate"))
-                    if context["funding"] is not None:
-                        context["funding_source"] = "Bybit"
+    # Do not silently substitute another exchange's derivatives metrics.
+    # Binance Futures may be blocked with HTTP 451 on hosted runners; unavailable
+    # OI/funding remain explicitly missing rather than mixing venue-specific data.
 
     return context
 
