@@ -115,7 +115,7 @@ def simulate(candles, horizon, min_score=3, min_gap=2):
 
     # Signal is computed using candle i only. Earliest possible fill is
     # the OPEN of candle i+1, never the close of the signal candle.
-    for i in range(60, len(candles)):
+    for i in range(400, len(candles)):
         if position is not None and i == position["exit_index"]:
             raw_exit = candles[i]["close"]
             result = net_return(position["signal"], position["entry"], raw_exit)
@@ -134,7 +134,7 @@ def simulate(candles, horizon, min_score=3, min_gap=2):
             })
             position = None
 
-        window = candles[max(0, i - 159):i + 1]
+        window = candles[max(0, i - 399):i + 1]
         analysis = detector.analyze_traps(window, min_score=min_score, min_gap=min_gap)
         signal, changed = detector.confirm_signal(
             state, analysis["candidate"], analysis["candle_time"]
@@ -207,6 +207,32 @@ def report(candles, horizon, label='کل داده', min_score=3, min_gap=2):
     print(f"  ├─ عملکرد لانگ: {side_stats(long_trades)}")
     print(f"  └─ عملکرد شرت: {side_stats(short_trades)}")
 
+
+
+def validate_multitimeframe_trend():
+    """Higher-timeframe regime uses complete 1h/4h bars only."""
+    base_time = 1_700_000_000_000
+    step = 15 * 60 * 1000
+    def make_series(up):
+        result = []
+        for i in range(400):
+            close = 100.0 + (i * 0.1 if up else -i * 0.1)
+            result.append({
+                "time": base_time + i * step,
+                "open": close - 0.02, "high": close + 0.05,
+                "low": close - 0.05, "close": close,
+                "volume": 10.0, "taker_buy": 5.0,
+            })
+        return result
+    up = detector.get_higher_timeframe_trend(make_series(True))
+    down = detector.get_higher_timeframe_trend(make_series(False))
+    if up["direction"] != "UP" or down["direction"] != "DOWN":
+        raise RuntimeError(f"آزمون روند چندبازه‌ای ناموفق: up={up}, down={down}")
+    incomplete = make_series(True)[:-1]
+    result = detector.get_higher_timeframe_trend(incomplete)
+    if result["four_hour"] >= up["four_hour"]:
+        raise RuntimeError("کندل ناقص نباید به روند ۴ساعته اضافه شود")
+    print("آزمون روند ۱ساعته/۴ساعته: ۳ مورد موفق")
 
 
 def validate_microstructure_book():
@@ -289,6 +315,7 @@ def validate_intrabar_pressure():
 def main():
     validate_accounting()
     validate_intrabar_pressure()
+    validate_multitimeframe_trend()
     print("آزمون فرمول سود و زیان لانگ/شرت: موفق")
     print(f"BTC TRAP DETECTOR | بک‌تست تشخیصی | {DAYS} روز | کندل ۱۵ دقیقه")
     candles = fetch_history()
