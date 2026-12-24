@@ -121,10 +121,10 @@ def simulate(candles, horizon):
     return trades, max_drawdown, skipped_while_in_position
 
 
-def report(candles, horizon):
+def report(candles, horizon, label='کل داده'):
     trades, max_dd, skipped = simulate(candles, horizon)
     if not trades:
-        print(f"{horizon * 15:>2}m | معامله کامل‌شده‌ای وجود ندارد")
+        print(f"{label} | {horizon * 15:>2}m | معامله کامل‌شده‌ای وجود ندارد")
         return
 
     wins = [t for t in trades if t["net"] > 0]
@@ -139,7 +139,7 @@ def report(candles, horizon):
     compounded = trades[-1]["equity"] - 1.0
 
     print(
-        f"{horizon * 15:>3}m | n={len(trades):4d} | "
+        f"{label} | {horizon * 15:>3}m | n={len(trades):4d} | "
         f"برد={len(wins)/len(trades)*100:5.1f}% | "
         f"میانگین خالص={avg_net*100:+.3f}% | "
         f"بازده مرکب={compounded*100:+.2f}% | "
@@ -162,11 +162,21 @@ def main():
         f"لغزش فرضی هر سمت={SLIPPAGE_PER_SIDE*100:.3f}%"
     )
     print("ورود: بازشدن کندل بعد از سیگنال | یک معامله هم‌زمان | خروج: پایان افق ثابت")
-    print("--- نتایج ---")
+    print("--- کل بازه (صرفاً توصیفی) ---")
     for horizon in HORIZONS:
-        report(candles, horizon)
+        report(candles, horizon, "کل")
+    # Chronological holdout: final 30% is reported separately.
+    split = int(len(candles) * 0.70)
+    train = candles[:split]
+    test = candles[split - 60:]  # keep 60 warm-up candles before holdout
+    print("--- بخش ابتدایی ۷۰٪ ---")
+    for horizon in HORIZONS:
+        report(train, horizon, "۷۰٪ اول")
+    print("--- بخش پایانی ۳۰٪ (خارج از نمونه زمانی) ---")
+    for horizon in HORIZONS:
+        report(test, horizon, "۳۰٪ آخر")
     print("--- محدودیت‌ها ---")
-    print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش و لیکوییدیشن تاریخی ندارد.")
+    print("بخش ۳۰٪ پایانی جداگانه گزارش می‌شود؛ این holdout ساده است، نه تضمین تعمیم‌پذیری.")\n    print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش و لیکوییدیشن تاریخی ندارد.")
     print("کارمزد و لغزش فرضی‌اند؛ قبل از تصمیم واقعی باید با هزینه واقعی حساب KCEX جایگزین شوند.")
     print("این بک‌تست سود آینده را تضمین نمی‌کند و هنوز آزمون خارج از نمونه نیست.")
 
