@@ -64,8 +64,8 @@ def optional_json(url, params=None):
         return None
 
 
-def get_microstructure(price):
-    """Live spot order book/trade flow plus USD-M futures positioning context."""
+def get_microstructure(price, closed_candle_start_ms):
+    """Live order book plus trade flow aligned to the latest CLOSED 15m candle."""
     context = {
         "book_imbalance": None, "trade_delta": None,
         "open_interest": None, "funding": None,
@@ -86,9 +86,15 @@ def get_microstructure(price):
 
     # Fetch the complete 15-minute aggregate-trade window. A single
     # 500-trade response can cover only a fraction of an active market.
-    cutoff_ms = int(time.time() * 1000) - 15 * 60 * 1000
+    candle_start_ms = int(closed_candle_start_ms)
+    candle_end_ms = candle_start_ms + 15 * 60 * 1000
     trades = []
-    next_params = {"symbol": SYMBOL, "startTime": cutoff_ms, "limit": 1000}
+    next_params = {
+        "symbol": SYMBOL,
+        "startTime": candle_start_ms,
+        "endTime": candle_end_ms - 1,
+        "limit": 1000,
+    }
     trade_window_complete = False
     for page in range(100):
         batch = optional_json(f"{BINANCE_BASE}/api/v3/aggTrades", next_params)
@@ -98,7 +104,7 @@ def get_microstructure(price):
         trades.extend(batch)
         # Reaching the present edge of the requested window completes the
         # pagination even when the final page contains exactly 1000 records.
-        if int(batch[-1].get("T", 0)) >= int(time.time() * 1000) - 90_000:
+        if int(batch[-1].get("T", 0)) >= candle_end_ms - 90_000:
             trade_window_complete = True
             break
         if len(batch) < 1000:
@@ -110,13 +116,16 @@ def get_microstructure(price):
     if trades:
         buy_quote = 0.0
         sell_quote = 0.0
-        recent_trades = [trade for trade in trades
-                         if int(trade.get("T", 0)) >= cutoff_ms]
+        recent_trades = [
+            trade for trade in trades
+            if candle_start_ms <= int(trade.get("T", 0)) < candle_end_ms
+        ]
         oldest_ms = min(int(t["T"]) for t in recent_trades) if recent_trades else 0
         newest_ms = max(int(t["T"]) for t in recent_trades) if recent_trades else 0
         trade_window_complete = (
-            trade_window_complete and oldest_ms <= cutoff_ms + 30_000
-            and newest_ms >= int(time.time() * 1000) - 90_000
+            trade_window_complete
+            and oldest_ms <= candle_start_ms + 30_000
+            and newest_ms >= candle_end_ms - 90_000
         )
         context["trade_window_complete"] = trade_window_complete
         if trade_window_complete:
@@ -132,7 +141,7 @@ def get_microstructure(price):
                 context["buy_quote"] = buy_quote
                 context["sell_quote"] = sell_quote
         else:
-            log("دلتا معاملات غیرفعال شد: پوشش کامل بازه ۱۵ دقیقه تأیید نشد")
+            log("دلتا معاملات غیرفعال شد: پوشش کامل کندل بسته‌شده ۱۵ دقیقه تأیید نشد")
 
     futures_base = "https://fapi.binance.com"
     oi = optional_json(f"{futures_base}/fapi/v1/openInterest",
@@ -180,7 +189,7 @@ def get_market():
     price = safe_float(ticker.get("price"))
     if price is None:
         raise RuntimeError("قیمت لحظه‌ای بیت‌کوین دریافت نشد")
-    context = get_microstructure(price)
+    context = get_microstructure(price, candles[-1]["time"])
     return candles, price, context
 
 
