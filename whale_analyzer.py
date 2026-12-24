@@ -764,14 +764,51 @@ def signal_label(signal):
 
 
 def make_report(price, analysis, final_signal, changed, intrabar=None):
-    """Show the three allowed choices together, then the final decision."""
-    return "\n".join([
+    """Readable 15m market report; distinguish raw setup from safety-locked decision."""
+    def pct(value, digits=2):
+        return "ناموجود" if value is None else f"{value * 100:+.{digits}f}%"
+
+    def number(value, digits=3):
+        return "ناموجود" if value is None else f"{value:.{digits}f}"
+
+    candle_time = datetime.fromtimestamp(
+        int(analysis.get("candle_time", 0)) / 1000, timezone.utc
+    ).strftime("%Y-%m-%d %H:%M UTC")
+    reasons = analysis.get("reasons") or ["دلیل مشخصی ثبت نشده"]
+    intrabar = intrabar or {}
+    pressure = intrabar.get("direction", "NONE")
+    pressure_label = {"UP": "فشار صعودی", "DOWN": "فشار نزولی"}.get(pressure, "بدون فشار سریع")
+    lines = [
+        "📊 گزارش تحلیل بیت‌کوین | تایم‌فریم ۱۵ دقیقه",
+        f"💵 قیمت لحظه‌ای Binance: {price:,.2f} USDT",
+        f"🕒 کندل بسته‌شده: {candle_time}",
+        "",
+        "🧭 وضعیت ساختار بازار:",
+        f"• روند ۱ساعته/۴ساعته: {analysis.get('higher_timeframe_trend', 'نامشخص')}",
+        f"• امتیاز خریدار: {analysis.get('long_score', 0)} | امتیاز فروشنده: {analysis.get('short_score', 0)}",
+        f"• وضعیت نقدینگی: {analysis.get('trap', 'نامشخص')}",
+        f"• سهم خرید تیکر: {pct(analysis.get('taker_buy_share'))}",
+        f"• دلتا معاملات اجراشده: {pct(analysis.get('trade_delta'))}",
+        f"• عدم‌تعادل دفتر سفارش: {pct(analysis.get('book_imbalance'))}",
+        f"• فاندینگ Binance: {pct(analysis.get('funding'), 4)}",
+        f"• فشار سریع قیمت: {pressure_label} ({intrabar.get('severity', 'NONE')})",
+        "",
+        "🔎 دلایل تصمیم:",
+    ]
+    lines.extend(f"• {reason}" for reason in reasons[:4])
+    if analysis.get("flow_conflict"):
+        lines.append("⚠️ جریان معاملات و دفتر سفارش با هم تعارض دارند.")
+    lines.extend([
+        "",
         "🟢 خرید",
         "🔴 فروش",
         "⚪ صبر کن",
         "",
         f"🎯 تصمیم نهایی ربات: {signal_label(final_signal)}",
     ])
+    if not LIVE_SIGNALS_ENABLED:
+        lines.append("🔒 قفل معامله زنده فعال است؛ این گزارش توصیه ورود واقعی نیست.")
+    return "\n".join(lines)
 
 
 def telegram_send(message):
