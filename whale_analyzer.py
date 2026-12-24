@@ -67,6 +67,33 @@ def optional_json(url, params=None):
         return None
 
 
+def calculate_book_imbalance(book, price):
+    """Return imbalance only when both sides cover the full +/-0.5% band."""
+    price = safe_float(price)
+    if price is None or price <= 0 or not isinstance(book, dict):
+        return None
+    bids, asks = book.get("bids"), book.get("asks")
+    if not isinstance(bids, list) or not isinstance(asks, list) or not bids or not asks:
+        return None
+    try:
+        bid_levels = [(float(p), float(q)) for p, q in bids]
+        ask_levels = [(float(p), float(q)) for p, q in asks]
+    except (TypeError, ValueError):
+        return None
+    if any(not math.isfinite(p) or not math.isfinite(q) or p <= 0 or q < 0
+           for p, q in bid_levels + ask_levels):
+        return None
+    lower, upper = price * 0.995, price * 1.005
+    # Binance returns each side sorted from best to worst. If the final
+    # returned level does not reach the band edge, depth is incomplete.
+    if min(p for p, _ in bid_levels) > lower or max(p for p, _ in ask_levels) < upper:
+        return None
+    bid_notional = sum(p * q for p, q in bid_levels if p >= lower)
+    ask_notional = sum(p * q for p, q in ask_levels if p <= upper)
+    total = bid_notional + ask_notional
+    return (bid_notional - ask_notional) / total if total > 0 else None
+
+
 def get_microstructure(price, closed_candle_start_ms):
     """Live order book plus trade flow aligned to the latest CLOSED 15m candle."""
     context = {
@@ -78,15 +105,7 @@ def get_microstructure(price, closed_candle_start_ms):
 
     book = optional_json(f"{BINANCE_BASE}/api/v3/depth",
                          {"symbol": SYMBOL, "limit": 100})
-    if isinstance(book, dict) and book.get("bids") and book.get("asks"):
-        band = price * 0.005
-        bid_notional = sum(float(p) * float(q) for p, q in book["bids"]
-                           if float(p) >= price - band)
-        ask_notional = sum(float(p) * float(q) for p, q in book["asks"]
-                           if float(p) <= price + band)
-        total = bid_notional + ask_notional
-        if total > 0:
-            context["book_imbalance"] = (bid_notional - ask_notional) / total
+    context["book_imbalance"] = calculate_book_imbalance(book, price)
 
     # Fetch the complete 15-minute aggregate-trade window. A single
     # 500-trade response can cover only a fraction of an active market.
