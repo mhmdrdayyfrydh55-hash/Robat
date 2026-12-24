@@ -212,7 +212,8 @@ def report(candles, horizon, label='کل داده', min_score=3, min_gap=2):
 def validate_multitimeframe_trend():
     """Higher-timeframe regime uses complete 1h/4h bars only."""
     step = 15 * 60 * 1000
-    base_time = (1_700_000_000_000 // step) * step
+    four_hour_ms = 16 * step
+    base_time = (1_700_000_000_000 // four_hour_ms) * four_hour_ms
     def make_series(up):
         result = []
         for i in range(400):
