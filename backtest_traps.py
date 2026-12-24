@@ -15,6 +15,30 @@ SLIPPAGE_PER_SIDE = float(os.getenv("SLIPPAGE_PER_SIDE", "0.0002"))
 HORIZONS = (1, 2, 4, 8)  # 15, 30, 60, 120 minutes
 
 
+def validate_accounting():
+    global FEE_PER_SIDE, SLIPPAGE_PER_SIDE
+    if not 0 <= FEE_PER_SIDE < 0.05:
+        raise ValueError("FEE_PER_SIDE باید بین صفر و ۵٪ باشد")
+    if not 0 <= SLIPPAGE_PER_SIDE < 0.05:
+        raise ValueError("SLIPPAGE_PER_SIDE باید بین صفر و ۵٪ باشد")
+
+    old_fee, old_slippage = FEE_PER_SIDE, SLIPPAGE_PER_SIDE
+    try:
+        FEE_PER_SIDE = 0.0
+        SLIPPAGE_PER_SIDE = 0.0
+        checks = (
+            (net_return("LONG", 100.0, 101.0), 0.01, "long win"),
+            (net_return("LONG", 100.0, 99.0), -0.01, "long loss"),
+            (net_return("SHORT", 100.0, 99.0), 0.01, "short win"),
+            (net_return("SHORT", 100.0, 101.0), -0.01, "short loss"),
+        )
+        for actual, expected, label in checks:
+            if abs(actual - expected) > 1e-12:
+                raise RuntimeError(f"آزمون محاسبه سود و زیان ناموفق: {label}")
+    finally:
+        FEE_PER_SIDE, SLIPPAGE_PER_SIDE = old_fee, old_slippage
+
+
 def fetch_history(days=DAYS):
     end_ms = int(time.time() * 1000)
     start_ms = end_ms - days * 24 * 60 * 60 * 1000
@@ -185,6 +209,8 @@ def report(candles, horizon, label='کل داده', min_score=3, min_gap=2):
 
 
 def main():
+    validate_accounting()
+    print("آزمون فرمول سود و زیان لانگ/شرت: موفق")
     print(f"BTC TRAP DETECTOR | بک‌تست تشخیصی | {DAYS} روز | کندل ۱۵ دقیقه")
     candles = fetch_history()
     if len(candles) < 500:
