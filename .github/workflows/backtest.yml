@@ -20,5 +20,7 @@ jobs:
           python-version: "3.11"
       - name: Install dependency
         run: pip install requests==2.32.5
-      - name: Run 30-day historical backtest
+      - name: Validate Python syntax
+        run: python -m py_compile whale_analyzer.py backtest_traps.py
+      - name: Run corrected historical backtest
         run: python backtest_traps.py
