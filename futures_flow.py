@@ -70,10 +70,11 @@ def fetch_bybit():
 
 
 def fetch_bitget():
-    payload = get_json("https://api.bitget.com/api/v2/mix/market/fills",
-                       {"productType": "USDT-FUTURES", "symbol": SYMBOL, "limit": 100})
+    # Current public market-data endpoint; category selects USDT perpetual futures.
+    payload = get_json("https://api.bitget.com/api/v3/market/fills",
+                       {"category": "USDT-FUTURES", "symbol": SYMBOL, "limit": 100})
     if payload.get("code") != "00000":
-        raise ValueError("Bitget API returned an error")
+        raise ValueError(f"Bitget API error: {payload.get('code')} {payload.get('msg', '')}")
     rows = payload.get("data") or []
     return pack_venue("Bitget USDT Futures", rows, "ts", "price",
                       lambda r: r["size"], lambda r: str(r.get("side", "")).lower())
