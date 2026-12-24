@@ -5,11 +5,11 @@ on:
     paths:
       - "backtest_traps.py"
       - "reverse_research.py"
+      - "orderflow_research.py"
       - "whale_analyzer.py"
       - ".github/workflows/backtest.yml"
   workflow_dispatch:
 
-# Prevent stale or duplicate historical runs from consuming runner time.
 concurrency:
   group: btc-trap-detector-backtest
   cancel-in-progress: true
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       PYTHONUNBUFFERED: "1"
       BACKTEST_DAYS: "180"
@@ -31,8 +31,10 @@ jobs:
       - name: Install dependency
         run: pip install requests==2.32.5
       - name: Validate Python syntax
-        run: python -m py_compile whale_analyzer.py backtest_traps.py reverse_research.py
+        run: python -m py_compile whale_analyzer.py backtest_traps.py reverse_research.py orderflow_research.py
       - name: Run corrected historical backtest
         run: python backtest_traps.py
       - name: Run inverted-signal walk-forward research
         run: python reverse_research.py
+      - name: Run order-flow and multi-timeframe walk-forward research
+        run: python orderflow_research.py
