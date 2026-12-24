@@ -208,8 +208,66 @@ def report(candles, horizon, label='کل داده', min_score=3, min_gap=2):
     print(f"  └─ عملکرد شرت: {side_stats(short_trades)}")
 
 
+
+def validate_intrabar_pressure():
+    """Deterministic tests for 1m pressure alerts; no network calls."""
+    original_get_json = detector.get_json
+    candles = [{
+        "time": i * 900000, "open": 100.0, "high": 101.0,
+        "low": 99.0, "close": 100.0, "volume": 10.0,
+        "taker_buy": 5.0,
+    } for i in range(70)]
+    analysis = {"prior_high": 110.0, "prior_low": 90.0}
+
+    def kline_rows(base_5m=100.0, base_15m=100.0, forming_close=100.0):
+        rows = [[0, "100", "101", "99", "100", "10", 0, "0", 0, "5"]
+                for _ in range(20)]
+        # closed_1m[-6] and closed_1m[-16] are the two reference closes.
+        rows[13][4] = str(base_5m)
+        rows[3][4] = str(base_15m)
+        # This still-forming candle must be ignored, even if it is extreme.
+        rows[-1][4] = str(forming_close)
+        return rows
+
+    cases = (
+        ("افت سریع ۵ دقیقه", 100.0, kline_rows(100.5, 100.5, 50.0), "DOWN"),
+        ("افت سریع ۱۵ دقیقه", 100.0, kline_rows(100.1, 100.7, 150.0), "DOWN"),
+        ("رشد سریع ۵ دقیقه", 100.0, kline_rows(99.5, 99.5, 50.0), "UP"),
+        ("رشد سریع ۱۵ دقیقه", 100.0, kline_rows(99.9, 99.3, 150.0), "UP"),
+    )
+
+    try:
+        for label, price, rows, expected in cases:
+            detector.get_json = lambda *args, _rows=rows, **kwargs: _rows
+            result = detector.detect_intrabar_pressure(price, candles, analysis)
+            if result["direction"] != expected:
+                raise RuntimeError(
+                    f"آزمون هشدار یک‌دقیقه‌ای ناموفق: {label}; "
+                    f"expected={expected}, got={result['direction']}"
+                )
+
+        detector.get_json = lambda *args, **kwargs: [
+            [0, "100", "101", "99", "100", "10", 0, "0", 0, "5"]
+            for _ in range(20)
+        ]
+        quiet = detector.detect_intrabar_pressure(100.0, candles, analysis)
+        if quiet["direction"] != "NONE":
+            raise RuntimeError("کندل یک‌دقیقه‌ای در حال تشکیل نباید هشدار کاذب بسازد")
+
+        def unavailable(*args, **kwargs):
+            raise detector.requests.ConnectionError("simulated 1m outage")
+        detector.get_json = unavailable
+        fallback = detector.detect_intrabar_pressure(100.0, candles, analysis)
+        if fallback["direction"] != "NONE":
+            raise RuntimeError("fallback بدون داده نباید هشدار جهت‌دار بسازد")
+    finally:
+        detector.get_json = original_get_json
+
+    print("آزمون‌های هشدار فشار ۱ دقیقه‌ای: ۶ مورد موفق")
+
 def main():
     validate_accounting()
+    validate_intrabar_pressure()
     print("آزمون فرمول سود و زیان لانگ/شرت: موفق")
     print(f"BTC TRAP DETECTOR | بک‌تست تشخیصی | {DAYS} روز | کندل ۱۵ دقیقه")
     candles = fetch_history()
