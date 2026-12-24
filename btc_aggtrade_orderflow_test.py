@@ -53,6 +53,9 @@ def main():
         rows=[]
         for i in range(len(bars)-horizon-1):
             t,o,c,v,imb,n=bars[i]
+            # Do not let sampled-month boundaries or missing 5m buckets create fake forward returns.
+            if bars[i+1][0] != t+300000 or bars[i+horizon][0] != t+horizon*300000:
+                continue
             nxt=bars[i+1][1]
             end=bars[i+horizon][2]
             if nxt>0:
@@ -69,7 +72,8 @@ def main():
             if not subset: print(f"THRESHOLD {label} n=0"); continue
             # Directional continuation, with fixed exit at horizon close.
             gross=sum(x[1] for x in subset)/len(subset)
-            win=sum(x[1]>0 for x in subset)/len(subset)*100
+            # Directional win rate: positive returns for buys, negative for sells.
+            win=(sum(x[1]>0 for x in subset) if label=="BUY" else sum(x[1]<0 for x in subset))/len(subset)*100
             # Cost of round trip 0.12% (two 0.04% fees + two 0.02% slippage).
             directed=gross if label=="BUY" else -gross
             print(f"THRESHOLD {label} horizon_bars={horizon} n={len(subset)} mean_signed_return_pct={directed:.5f} win_pct={win:.2f} net_after_cost_pct={directed-0.12:.5f}",flush=True)
