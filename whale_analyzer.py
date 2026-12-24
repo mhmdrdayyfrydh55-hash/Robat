@@ -103,8 +103,10 @@ def get_microstructure(price, closed_candle_start_ms):
         "buy_quote": None, "sell_quote": None, "trade_window_complete": False,
     }
 
+    # 100 levels often fail to span the full +/-0.5% price band; request
+    # 1000 levels so the imbalance is calculated only from sufficiently broad depth.
     book = optional_json(f"{BINANCE_BASE}/api/v3/depth",
-                         {"symbol": SYMBOL, "limit": 100})
+                         {"symbol": SYMBOL, "limit": 1000})
     context["book_imbalance"] = calculate_book_imbalance(book, price)
 
     # Fetch the complete 15-minute aggregate-trade window. A single
