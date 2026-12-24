@@ -348,10 +348,188 @@ def validate_intrabar_pressure():
 
     print("آزمون‌های هشدار فشار ۱ دقیقه‌ای: ۶ مورد موفق")
 
+
+def simulate_donchian(candles, lookback=20, stop_atr=1.5, reward_r=1.5, max_hold=16):
+    """Research-only EMA-regime + Donchian breakout with ATR bracket exits.
+
+    Signal uses closed candle i; entry is next candle open. If stop and target
+    are both touched inside one candle, stop is conservatively assumed first.
+    """
+    trades = []
+    position = None
+    equity = 1.0
+    peak = 1.0
+    max_dd = 0.0
+    for i in range(220, len(candles)):
+        bar = candles[i]
+        if position is not None:
+            exit_price = None
+            reason = None
+            # Conservative gap handling and stop-first intrabar ordering.
+            if position["side"] == "LONG":
+                if bar["open"] <= position["stop"]:
+                    exit_price, reason = bar["open"], "gap_stop"
+                elif bar["low"] <= position["stop"]:
+                    exit_price, reason = position["stop"], "stop"
+                elif bar["high"] >= position["target"]:
+                    exit_price, reason = position["target"], "target"
+            else:
+                if bar["open"] >= position["stop"]:
+                    exit_price, reason = bar["open"], "gap_stop"
+                elif bar["high"] >= position["stop"]:
+                    exit_price, reason = position["stop"], "stop"
+                elif bar["low"] <= position["target"]:
+                    exit_price, reason = position["target"], "target"
+            if exit_price is None and i >= position["exit_index"]:
+                exit_price, reason = bar["close"], "time"
+            if exit_price is not None:
+                result = net_return(position["side"], position["entry"], exit_price)
+                equity *= (1.0 + result)
+                peak = max(peak, equity)
+                max_dd = max(max_dd, (peak - equity) / peak if peak else 0.0)
+                trades.append({
+                    "signal": position["side"], "signal_time": position["signal_time"],
+                    "entry_time": position["entry_time"], "exit_time": bar["time"],
+                    "entry": position["entry"], "exit": exit_price, "net": result,
+                    "equity": equity, "exit_reason": reason,
+                })
+                position = None
+            if position is not None:
+                continue
+
+        # Indicators and breakout levels use data through the just-closed bar.
+        closes = [c["close"] for c in candles[max(0, i - 259):i + 1]]
+        fast = detector.ema(closes, 50)
+        slow = detector.ema(closes, 200)
+        if fast is None or slow is None:
+            continue
+        prior = candles[i - lookback:i]
+        prior_high = max(c["high"] for c in prior)
+        prior_low = min(c["low"] for c in prior)
+        tr = []
+        for j in range(i - 13, i + 1):
+            c = candles[j]
+            pc = candles[j - 1]["close"]
+            tr.append(max(c["high"] - c["low"], abs(c["high"] - pc), abs(c["low"] - pc)))
+        atr = sum(tr) / len(tr)
+        if atr <= 0:
+            continue
+        side = None
+        if fast > slow and bar["close"] > fast and bar["close"] > prior_high:
+            side = "LONG"
+        elif fast < slow and bar["close"] < fast and bar["close"] < prior_low:
+            side = "SHORT"
+        if side is None or i + 1 >= len(candles):
+            continue
+        entry = candles[i + 1]["open"]
+        distance = atr * stop_atr
+        if side == "LONG":
+            stop, target = entry - distance, entry + distance * reward_r
+        else:
+            stop, target = entry + distance, entry - distance * reward_r
+        position = {
+            "side": side, "signal_time": bar["time"],
+            "entry_time": candles[i + 1]["time"], "entry": entry,
+            "stop": stop, "target": target,
+            "exit_index": min(i + max_hold, len(candles) - 1),
+        }
+
+    return trades, max_dd
+
+
+def donchian_stats(trades, max_dd):
+    if not trades:
+        return {"n": 0, "avg": -1.0, "win": 0.0, "pf": 0.0, "return": 0.0, "dd": max_dd}
+    wins = [t["net"] for t in trades if t["net"] > 0]
+    losses = [t["net"] for t in trades if t["net"] <= 0]
+    avg = sum(t["net"] for t in trades) / len(trades)
+    pf = sum(wins) / abs(sum(losses)) if losses and sum(losses) else float("inf")
+    return {
+        "n": len(trades), "avg": avg, "win": len(wins) / len(trades),
+        "pf": pf, "return": trades[-1]["equity"] - 1.0, "dd": max_dd,
+    }
+
+
+def validate_donchian_engine():
+    """Deterministic checks: no signal on flat data; fills never precede signal."""
+    step = 15 * 60 * 1000
+    flat = []
+    rising = []
+    for i in range(500):
+        p = 100.0 if i < 250 else 100.0 + (i - 250) * 0.2
+        flat.append({
+            "time": i * step, "open": p, "high": p + 0.03,
+            "low": p - 0.03, "close": p, "volume": 10.0, "taker_buy": 5.0,
+        })
+        q = 100.0 + i * 0.1
+        rising.append({
+            "time": i * step, "open": q - 0.02, "high": q + 0.05,
+            "low": q - 0.05, "close": q, "volume": 10.0, "taker_buy": 5.0,
+        })
+    no_trades, _ = simulate_donchian(flat)
+    if no_trades:
+        raise RuntimeError("بازار تخت نباید شکست روند معتبر تولید کند")
+    trades, _ = simulate_donchian(rising)
+    if not trades:
+        raise RuntimeError("آزمون روند صعودی باید حداقل یک معامله پژوهشی بسازد")
+    if any(t["entry_time"] <= t["signal_time"] for t in trades):
+        raise RuntimeError("ورود نباید در همان کندل تولید سیگنال انجام شود")
+    print("آزمون موتور شکست روند/حدضرر ATR: ۳ مورد موفق")
+
+
+def research_donchian(candles):
+    """Choose parameters on first 70% only; report untouched final 30%."""
+    split = int(len(candles) * 0.70)
+    train = candles[:split]
+    # Include historical warm-up before the holdout; no training outcomes enter selection.
+    test = candles[split - 220:]
+    grid = [
+        (lookback, stop, reward, hold)
+        for lookback in (20, 40)
+        for stop in (1.5, 2.0)
+        for reward in (1.5, 2.0)
+        for hold in (8, 16)
+    ]
+    candidates = []
+    print("--- پژوهش مستقل: شکست کانال + فیلتر EMA + حدضرر/هدف ATR ---")
+    for params in grid:
+        trades, dd = simulate_donchian(train, *params)
+        stats = donchian_stats(trades, dd)
+        if stats["n"] >= 20:
+            candidates.append((stats["avg"], params, stats))
+        print(
+            f"آموزش L={params[0]} SL={params[1]}R TP={params[2]}R H={params[3]} | "
+            f"n={stats['n']} برد={stats['win']*100:.1f}% "
+            f"میانگین={stats['avg']*100:+.3f}% PF={stats['pf']:.2f}"
+        )
+    if not candidates:
+        print("نتیجه: هیچ تنظیمی حداقل ۲۰ معامله آموزشی نداشت؛ استراتژی رد شد.")
+        return
+    _, best_params, train_stats = max(candidates, key=lambda x: x[0])
+    test_trades, test_dd = simulate_donchian(test, *best_params)
+    test_stats = donchian_stats(test_trades, test_dd)
+    print(
+        f"تنظیم منتخب فقط از آموزش: L={best_params[0]} SL={best_params[1]}R "
+        f"TP={best_params[2]}R H={best_params[3]} | "
+        f"آموزش n={train_stats['n']} میانگین={train_stats['avg']*100:+.3f}%"
+    )
+    print(
+        f"آزمون مستقل ۳۰٪ پایانی: n={test_stats['n']} "
+        f"برد={test_stats['win']*100:.1f}% میانگین خالص={test_stats['avg']*100:+.3f}% "
+        f"بازده مرکب={test_stats['return']*100:+.2f}% "
+        f"افت سرمایه={test_stats['dd']*100:.2f}% PF={test_stats['pf']:.2f}"
+    )
+    if test_stats["n"] < 30 or test_stats["avg"] <= 0 or test_stats["pf"] <= 1.1:
+        print("حکم پژوهش: هنوز تأیید نشد؛ قفل سیگنال زنده باید بسته بماند.")
+    else:
+        print("حکم پژوهش: فقط نامزد بررسی walk-forward و paper trading است؛ مجوز معامله زنده نیست.")
+
+
 def main():
     validate_accounting()
     validate_intrabar_pressure()
     validate_multitimeframe_trend()
+    validate_donchian_engine()
     print("آزمون فرمول سود و زیان لانگ/شرت: موفق")
     print(f"BTC TRAP DETECTOR | بک‌تست تشخیصی | {DAYS} روز | کندل ۱۵ دقیقه")
     candles = fetch_history()
@@ -429,6 +607,7 @@ def main():
             )
     else:
         print("هیچ تنظیمی با حداقل ۳۰ معامله در داده آموزشی پیدا نشد؛ نتیجه قابل ارزیابی نیست.")
+    research_donchian(candles)
     print("--- محدودیت‌ها ---")
     print("بخش ۳۰٪ پایانی جداگانه گزارش می‌شود؛ این holdout ساده است، نه تضمین تعمیم‌پذیری.")
     print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش، معاملات لحظه‌ای و لیکوییدیشن تاریخی وارد بک‌تست نشده‌اند.")
