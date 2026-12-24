@@ -7,7 +7,7 @@ import requests
 from datetime import datetime, timezone
 
 # BTC TRAP DETECTOR V6
-# One timeframe only: CLOSED 5-minute Binance candles.
+# One timeframe only: CLOSED 15-minute Binance candles.
 # Detects liquidity sweeps, failed breakouts, rejection/absorption-like candles,
 # and confirms direction without instant LONG <-> SHORT flips.
 
@@ -20,11 +20,11 @@ GITHUB_REF_NAME = os.getenv("GITHUB_REF_NAME", "main").strip()
 SYMBOL = "BTCUSDT"
 BINANCE_BASE = "https://data-api.binance.vision"
 STATE_PATH = "signal_state.json"
-REPORT_INTERVAL_SECONDS = 300
+REPORT_INTERVAL_SECONDS = 900
 TIMEOUT = 15
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V5/1.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7/1.0", "Accept": "application/json"})
 
 
 def log(message):
@@ -88,7 +88,7 @@ def get_microstructure(price):
     if isinstance(trades, list) and trades:
         buy_quote = 0.0
         sell_quote = 0.0
-        cutoff_ms = int(time.time() * 1000) - 5 * 60 * 1000
+        cutoff_ms = int(time.time() * 1000) - 15 * 60 * 1000
         recent_trades = [trade for trade in trades
                          if int(trade.get("T", 0)) >= cutoff_ms]
         for trade in recent_trades:
@@ -119,10 +119,10 @@ def get_microstructure(price):
 
 def get_market():
     raw = get_json(f"{BINANCE_BASE}/api/v3/klines", {
-        "symbol": SYMBOL, "interval": "5m", "limit": 160
+        "symbol": SYMBOL, "interval": "15m", "limit": 160
     })
     if not isinstance(raw, list) or len(raw) < 70:
-        raise RuntimeError("داده کندل ۵ دقیقه کافی نیست")
+        raise RuntimeError("داده کندل ۱۵ دقیقه کافی نیست")
 
     # The last Binance kline is still forming; never use it for a signal.
     rows = raw[:-1]
@@ -385,6 +385,7 @@ def default_state():
         "last_sent_signal": "",
         "last_sent_time": 0,
         "telegram_update_offset": 0,
+        "strategy_version": "V7_15M",
     }
 
 
@@ -411,6 +412,9 @@ def load_state():
     payload = response.json()
     decoded = base64.b64decode(payload["content"]).decode("utf-8")
     state = json.loads(decoded)
+    if state.get("strategy_version") != "V7_15M":
+        log("Resetting old 5m signal state for clean 15m start.")
+        return default_state()
     for key, value in default_state().items():
         state.setdefault(key, value)
     state["_sha"] = payload.get("sha")
@@ -524,7 +528,7 @@ def make_report(price, analysis, final_signal, changed):
     taker = analysis["taker_buy_share"] * 100.0
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
-        "🐋 رادار تله بیت‌کوین | نسخه ۶",
+        "🐋 رادار تله بیت‌کوین | نسخه ۷",
         "━━━━━━━━━━━━━━━━━━",
         f"🕒 {stamp}",
         f"💰 قیمت لحظه‌ای: {price:,.2f} تتر",
@@ -548,7 +552,7 @@ def make_report(price, analysis, final_signal, changed):
     lines.extend([
         "",
         "━━━━━━━━━━━━━━━━━━",
-        "فقط کندل‌های بسته‌شده ۵ دقیقه بررسی می‌شوند.",
+        "فقط کندل‌های بسته‌شده ۱۵ دقیقه بررسی می‌شوند.",
         "تشخیص تله احتمالی است؛ معاملات پنهان یا نیت بازیگران مستقیماً قابل مشاهده نیست.",
     ])
     return "\n".join(lines)
@@ -584,7 +588,7 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting BTC TRAP DETECTOR V6 — 5m only")
+    log("Starting BTC TRAP DETECTOR V6 — 15m only")
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Secrets تلگرام ناقص است")
 
