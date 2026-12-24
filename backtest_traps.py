@@ -209,6 +209,27 @@ def report(candles, horizon, label='کل داده', min_score=3, min_gap=2):
 
 
 
+def validate_microstructure_book():
+    """Incomplete depth must never be treated as buy/sell pressure."""
+    price = 100.0
+    complete = {
+        "bids": [["99.8", "5"], ["99.4", "8"]],
+        "asks": [["100.2", "4"], ["100.6", "7"]],
+    }
+    incomplete = {
+        "bids": [["99.8", "5"], ["99.6", "8"]],
+        "asks": [["100.2", "4"], ["100.4", "7"]],
+    }
+    imbalance = detector.calculate_book_imbalance(complete, price)
+    if imbalance is None or not -1.0 <= imbalance <= 1.0:
+        raise RuntimeError("آزمون دفتر سفارش کامل ناموفق")
+    if detector.calculate_book_imbalance(incomplete, price) is not None:
+        raise RuntimeError("دفتر سفارش ناقص نباید عدم‌تعادل معتبر تولید کند")
+    if detector.calculate_book_imbalance({}, price) is not None:
+        raise RuntimeError("دفتر سفارش خالی نباید عدم‌تعادل تولید کند")
+    print("آزمون پوشش دفتر سفارش: ۳ مورد موفق")
+
+
 def validate_intrabar_pressure():
     """Deterministic tests for 1m pressure alerts; no network calls."""
     original_get_json = detector.get_json
