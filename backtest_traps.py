@@ -921,7 +921,14 @@ def research_robustness(candles):
         base_trades, _, _ = simulate(candles, 4)
         # Classify each entry using only the 15m history available at that time.
         closes = [c["close"] for c in candles]
-        ema200 = detector.ema(closes, 200)
+        ema200 = [None] * len(closes)
+        if len(closes) >= 200:
+            alpha = 2.0 / 201.0
+            value = sum(closes[:200]) / 200.0
+            ema200[199] = value
+            for k in range(200, len(closes)):
+                value = alpha * closes[k] + (1.0 - alpha) * value
+                ema200[k] = value
         index_by_time = {c["time"]: i for i, c in enumerate(candles)}
         buckets = {"روند صعودی": [], "روند نزولی": [], "خنثی/نامشخص": []}
         monthly = {}
@@ -1092,6 +1099,7 @@ def main():
         print("هیچ تنظیمی با حداقل ۳۰ معامله در داده آموزشی پیدا نشد؛ نتیجه قابل ارزیابی نیست.")
     research_donchian(candles)
     research_trend_pullback(candles)
+    research_robustness(candles)
     print("--- محدودیت‌ها ---")
     print("بخش ۳۰٪ پایانی جداگانه گزارش می‌شود؛ این holdout ساده است، نه تضمین تعمیم‌پذیری.")
     print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش، معاملات لحظه‌ای و لیکوییدیشن تاریخی وارد بک‌تست نشده‌اند.")
