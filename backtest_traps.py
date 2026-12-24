@@ -7,7 +7,7 @@ import whale_analyzer as detector
 # Silence per-candle confirmation diagnostics during historical simulation.
 detector.LOG_CONFIRMATION = False
 
-DAYS = int(os.getenv("BACKTEST_DAYS", "90"))
+DAYS = int(os.getenv("BACKTEST_DAYS", "180"))
 LIMIT = 1000
 # Set these to the actual KCEX account tier before relying on net results.
 FEE_PER_SIDE = float(os.getenv("FEE_PER_SIDE", "0.0005"))
@@ -478,11 +478,7 @@ def validate_donchian_engine():
 
 
 def research_donchian(candles):
-    """Choose parameters on first 70% only; report untouched final 30%."""
-    split = int(len(candles) * 0.70)
-    train = candles[:split]
-    # Include historical warm-up before the holdout; no training outcomes enter selection.
-    test = candles[split - 220:]
+    """Expanding walk-forward validation; never select a negative training edge."""
     grid = [
         (lookback, stop, reward, hold)
         for lookback in (20, 40)
@@ -490,39 +486,55 @@ def research_donchian(candles):
         for reward in (1.5, 2.0)
         for hold in (8, 16)
     ]
-    candidates = []
-    print("--- پژوهش مستقل: شکست کانال + فیلتر EMA + حدضرر/هدف ATR ---")
-    for params in grid:
-        trades, dd = simulate_donchian(train, *params)
-        stats = donchian_stats(trades, dd)
-        if stats["n"] >= 20:
-            candidates.append((stats["avg"], params, stats))
+    folds = (0.55, 0.70, 0.85)
+    print("--- پژوهش walk-forward: سه آزمون زمانی جدا و بدون انتخاب روی آزمون ---")
+    all_oos = []
+    for fold_no, fraction in enumerate(folds, 1):
+        split = int(len(candles) * fraction)
+        end = int(len(candles) * (folds[fold_no] if fold_no < len(folds) else 1.0))
+        train = candles[:split]
+        # 220 prior candles are warm-up only; simulate starts at the split.
+        test = candles[max(0, split - 220):end]
+        candidates = []
+        print(f"--- بخش {fold_no}: آموزش تا {fraction*100:.0f}٪؛ آزمون بعدی ---")
+        for params in grid:
+            trades, dd = simulate_donchian(train, *params)
+            stats = donchian_stats(trades, dd)
+            # Do not choose the least-bad losing configuration.
+            if stats["n"] >= 30 and stats["avg"] > 0 and stats["pf"] > 1.10:
+                candidates.append((stats["avg"], params, stats))
+        if not candidates:
+            print("هیچ تنظیمی در داده آموزشی هم‌زمان میانگین مثبت، PF بالای 1.10 و حداقل ۳۰ معامله نداشت؛ این بخش رد شد.")
+            continue
+        _, best_params, train_stats = max(candidates, key=lambda x: x[0])
+        test_trades, test_dd = simulate_donchian(test, *best_params)
+        if test_trades and any(t["signal_time"] < candles[split]["time"] for t in test_trades):
+            raise RuntimeError("نشت داده: معامله‌ای پیش از شروع بازه آزمون ثبت شده است")
+        test_stats = donchian_stats(test_trades, test_dd)
         print(
-            f"آموزش L={params[0]} SL={params[1]}R TP={params[2]}R H={params[3]} | "
-            f"n={stats['n']} برد={stats['win']*100:.1f}% "
-            f"میانگین={stats['avg']*100:+.3f}% PF={stats['pf']:.2f}"
+            f"تنظیم انتخاب‌شده فقط از آموزش: L={best_params[0]} "
+            f"SL={best_params[1]}R TP={best_params[2]}R H={best_params[3]} | "
+            f"آموزش n={train_stats['n']} میانگین={train_stats['avg']*100:+.3f}% PF={train_stats['pf']:.2f}"
         )
-    if not candidates:
-        print("نتیجه: هیچ تنظیمی حداقل ۲۰ معامله آموزشی نداشت؛ استراتژی رد شد.")
+        print(
+            f"آزمون مستقل بخش {fold_no}: n={test_stats['n']} "
+            f"برد={test_stats['win']*100:.1f}% میانگین خالص={test_stats['avg']*100:+.3f}% "
+            f"بازده مرکب={test_stats['return']*100:+.2f}% "
+            f"افت سرمایه={test_stats['dd']*100:.2f}% PF={test_stats['pf']:.2f}"
+        )
+        all_oos.extend(test_trades)
+    if not all_oos:
+        print("حکم نهایی: هیچ تنظیمی حتی در آموزش شرایط اولیه را نداشت؛ ورود زنده ممنوع می‌ماند.")
         return
-    _, best_params, train_stats = max(candidates, key=lambda x: x[0])
-    test_trades, test_dd = simulate_donchian(test, *best_params)
-    test_stats = donchian_stats(test_trades, test_dd)
+    total = donchian_stats(all_oos, 0.0)
     print(
-        f"تنظیم منتخب فقط از آموزش: L={best_params[0]} SL={best_params[1]}R "
-        f"TP={best_params[2]}R H={best_params[3]} | "
-        f"آموزش n={train_stats['n']} میانگین={train_stats['avg']*100:+.3f}%"
+        f"تجمیع معاملات خارج از نمونه: n={total['n']} برد={total['win']*100:.1f}% "
+        f"میانگین خالص={total['avg']*100:+.3f}% بازده مرکب={total['return']*100:+.2f}% PF={total['pf']:.2f}"
     )
-    print(
-        f"آزمون مستقل ۳۰٪ پایانی: n={test_stats['n']} "
-        f"برد={test_stats['win']*100:.1f}% میانگین خالص={test_stats['avg']*100:+.3f}% "
-        f"بازده مرکب={test_stats['return']*100:+.2f}% "
-        f"افت سرمایه={test_stats['dd']*100:.2f}% PF={test_stats['pf']:.2f}"
-    )
-    if test_stats["n"] < 30 or test_stats["avg"] <= 0 or test_stats["pf"] <= 1.1:
-        print("حکم پژوهش: هنوز تأیید نشد؛ قفل سیگنال زنده باید بسته بماند.")
+    if total["n"] < 60 or total["avg"] <= 0 or total["pf"] <= 1.10:
+        print("حکم پژوهش: استراتژی تأیید نشد؛ قفل سیگنال زنده بسته بماند.")
     else:
-        print("حکم پژوهش: فقط نامزد بررسی walk-forward و paper trading است؛ مجوز معامله زنده نیست.")
+        print("حکم پژوهش: نامزد paper trading؛ هنوز مجوز معامله زنده نیست.")
 
 
 def main():
