@@ -107,7 +107,57 @@ def fetch_okx():
                       lambda r: str(r.get("side", "")).lower())
 
 
-FETCHERS = [fetch_binance, fetch_bybit, fetch_okx, fetch_bitget]
+
+def fetch_gate():
+    # Gate.io USDT-settled perpetuals. Signed size: positive=taker buy, negative=taker sell.
+    headers = {"X-Gate-Size-Decimal": "1"}
+    meta_response = SESSION.get(
+        "https://api.gateio.ws/api/v4/futures/usdt/contracts/BTC_USDT",
+        headers=headers, timeout=TIMEOUT)
+    meta_response.raise_for_status()
+    meta = meta_response.json()
+    multiplier = num(meta["quanto_multiplier"])
+    rows = get_json("https://api.gateio.ws/api/v4/futures/usdt/trades",
+                    {"contract": "BTC_USDT", "limit": 1000})
+    normalized = []
+    for row in rows:
+        signed_size = float(row["size"])
+        ts = row.get("create_time_ms")
+        if ts is None:
+            ts = int(float(row["create_time"]) * 1000)
+        normalized.append({
+            "ts": int(ts), "price": row["price"],
+            "qty": abs(signed_size) * multiplier,
+            "side": "buy" if signed_size > 0 else "sell"
+        })
+    return pack_venue("Gate.io USDT Perpetual", normalized, "ts", "price",
+                      lambda r: r["qty"], lambda r: r["side"])
+
+
+def fetch_kucoin():
+    # KuCoin XBTUSDTM public futures trades; contract multiplier converts contracts to BTC.
+    meta = get_json("https://api-futures.kucoin.com/api/v1/contracts/XBTUSDTM")
+    if meta.get("code") != "200000" or not meta.get("data"):
+        raise ValueError("KuCoin contract metadata unavailable")
+    multiplier = num(meta["data"]["multiplier"])
+    payload = get_json("https://api-futures.kucoin.com/api/v1/trade/history",
+                       {"symbol": "XBTUSDTM"})
+    if payload.get("code") != "200000":
+        raise ValueError(f"KuCoin API error: {payload.get('code')}")
+    rows = payload.get("data") or []
+    normalized = []
+    for row in rows:
+        # KuCoin timestamps are nanoseconds; normalize to milliseconds.
+        normalized.append({
+            "ts": int(row["ts"]) // 1_000_000,
+            "price": row["price"],
+            "qty": num(row["size"]) * multiplier,
+            "side": str(row.get("side", "")).lower()
+        })
+    return pack_venue("KuCoin XBTUSDTM Futures", normalized, "ts", "price",
+                      lambda r: r["qty"], lambda r: r["side"])
+
+FETCHERS = [fetch_binance, fetch_bybit, fetch_okx, fetch_bitget, fetch_gate, fetch_kucoin]
 
 
 def collect():
