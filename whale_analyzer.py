@@ -16,6 +16,7 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
 GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "").strip()
 GITHUB_REF_NAME = os.getenv("GITHUB_REF_NAME", "main").strip()
+COINGECKO_DEMO_API_KEY = os.getenv("COINGECKO_DEMO_API_KEY", "").strip()
 
 SYMBOL = "BTCUSDT"
 BINANCE_BASE = "https://data-api.binance.vision"
@@ -64,6 +65,30 @@ def optional_json(url, params=None):
         return get_json(url, params)
     except (requests.RequestException, ValueError, TypeError) as exc:
         log(f"داده تکمیلی در دسترس نیست: {url} | {exc}")
+        return None
+
+
+def get_coingecko_btc_price():
+    """Fetch an independent BTC/USD spot reference; never use it to create a trade signal."""
+    if not COINGECKO_DEMO_API_KEY:
+        log("CoinGecko reference unavailable: demo API key is not configured.")
+        return None
+    try:
+        response = SESSION.get(
+            "https://api.coingecko.com/api/v3/simple/price",
+            params={"ids": "bitcoin", "vs_currencies": "usd"},
+            headers={"x-cg-demo-api-key": COINGECKO_DEMO_API_KEY},
+            timeout=TIMEOUT,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        price = safe_float((payload.get("bitcoin") or {}).get("usd"))
+        if price is None or price <= 0:
+            raise ValueError("CoinGecko returned an invalid BTC/USD price")
+        log(f"CoinGecko reference price: {price:.2f} USD")
+        return price
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+        log(f"CoinGecko reference unavailable: {exc}")
         return None
 
 
@@ -237,6 +262,15 @@ def get_market():
     if price is None:
         raise RuntimeError("قیمت لحظه‌ای بیت‌کوین دریافت نشد")
     context = get_microstructure(price, candles[-1]["time"])
+    context["coingecko_price_usd"] = get_coingecko_btc_price()
+    if context["coingecko_price_usd"] is not None:
+        # Binance is quoted in USDT while CoinGecko is quoted in USD; this is
+        # a rough independent reference, not a basis-sensitive trading input.
+        context["coingecko_vs_binance_pct"] = (
+            context["coingecko_price_usd"] / price - 1.0
+        ) * 100.0
+    else:
+        context["coingecko_vs_binance_pct"] = None
     return candles, price, context
 
 
@@ -800,6 +834,8 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
     lines = [
         "📊 گزارش تحلیل بیت‌کوین | تایم‌فریم ۱۵ دقیقه",
         f"💵 قیمت لحظه‌ای Binance: {price:,.2f} USDT",
+        f"🌐 مرجع مستقل CoinGecko: {analysis.get('coingecko_price_usd') or 'ناموجود'} USD",
+        f"↔️ اختلاف تقریبی CoinGecko با Binance: {analysis.get('coingecko_vs_binance_pct'):+.3f}%" if analysis.get("coingecko_vs_binance_pct") is not None else "↔️ اختلاف منابع: ناموجود",
         f"🕒 کندل بسته‌شده: {candle_time}",
         "",
         f"🧪 ارزیابی خام الگوریتم: {candidate_label} (صرفاً پژوهشی)",
@@ -876,6 +912,8 @@ def main():
 
     candles, price, context = get_market()
     analysis = analyze_traps(candles, context)
+    analysis["coingecko_price_usd"] = context.get("coingecko_price_usd")
+    analysis["coingecko_vs_binance_pct"] = context.get("coingecko_vs_binance_pct")
     analysis["raw_candidate"] = analysis["candidate"]
     analysis["raw_reasons"] = list(analysis.get("reasons") or [])
     intrabar = detect_intrabar_pressure(price, candles, analysis)
