@@ -526,10 +526,27 @@ def research_donchian(candles):
     if not all_oos:
         print("حکم نهایی: هیچ تنظیمی حتی در آموزش شرایط اولیه را نداشت؛ ورود زنده ممنوع می‌ماند.")
         return
-    total = donchian_stats(all_oos, 0.0)
+    compounded = 1.0
+    peak = 1.0
+    combined_dd = 0.0
+    for trade in all_oos:
+        compounded *= (1.0 + trade["net"])
+        peak = max(peak, compounded)
+        combined_dd = max(combined_dd, (peak - compounded) / peak if peak else 0.0)
+    wins = [trade["net"] for trade in all_oos if trade["net"] > 0]
+    losses = [trade["net"] for trade in all_oos if trade["net"] <= 0]
+    total = {
+        "n": len(all_oos),
+        "avg": sum(trade["net"] for trade in all_oos) / len(all_oos),
+        "win": len(wins) / len(all_oos),
+        "pf": sum(wins) / abs(sum(losses)) if losses and sum(losses) else float("inf"),
+        "return": compounded - 1.0,
+        "dd": combined_dd,
+    }
     print(
         f"تجمیع معاملات خارج از نمونه: n={total['n']} برد={total['win']*100:.1f}% "
-        f"میانگین خالص={total['avg']*100:+.3f}% بازده مرکب={total['return']*100:+.2f}% PF={total['pf']:.2f}"
+        f"میانگین خالص={total['avg']*100:+.3f}% بازده مرکب={total['return']*100:+.2f}% "
+        f"افت سرمایه={total['dd']*100:.2f}% PF={total['pf']:.2f}"
     )
     if total["n"] < 60 or total["avg"] <= 0 or total["pf"] <= 1.10:
         print("حکم پژوهش: استراتژی تأیید نشد؛ قفل سیگنال زنده بسته بماند.")
