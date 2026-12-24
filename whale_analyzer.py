@@ -685,68 +685,8 @@ def signal_label(signal):
 
 
 def make_report(price, analysis, final_signal, changed, intrabar=None):
-    reason = "؛ ".join(analysis["reasons"])
-    volume = analysis["volume_ratio"]
-    taker = analysis["taker_buy_share"] * 100.0
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    intrabar = intrabar or {"direction": "NONE", "move_pct": 0.0,
-                            "level_break": False, "severity": "NONE",
-                            "fast_5m_pct": None, "fast_15m_pct": None}
-    if intrabar["direction"] == "DOWN":
-        alert_text = "🔴 هشدار فشار فروش لحظه‌ای"
-        alert_detail = f"افت {abs(intrabar['move_pct']):.2f}٪ از بسته‌شدن کندل قبلی"
-        if intrabar["level_break"]:
-            alert_detail += "؛ شکست کف محدوده اخیر"
-        if intrabar["severity"] == "STRONG":
-            alert_detail += "؛ فشار شدید"
-    elif intrabar["direction"] == "UP":
-        alert_text = "🟢 هشدار فشار خرید لحظه‌ای"
-        alert_detail = f"رشد {abs(intrabar['move_pct']):.2f}٪ از بسته‌شدن کندل قبلی"
-        if intrabar["level_break"]:
-            alert_detail += "؛ شکست سقف محدوده اخیر"
-        if intrabar["severity"] == "STRONG":
-            alert_detail += "؛ فشار شدید"
-    else:
-        alert_text = "⚪ فشار لحظه‌ای غیرعادی شناسایی نشد"
-        alert_detail = "قیمت نسبت به آخرین کندل بسته‌شده در محدوده هشدار نیست"
-    lines = [
-        "🐋 رادار تله بیت‌کوین | نسخه ۷.۴",
-        "━━━━━━━━━━━━━━━━━━",
-        f"🕒 {stamp}",
-        f"💰 قیمت لحظه‌ای: {price:,.2f} تتر",
-        (f"📉 تغییر ۵ دقیقه: {intrabar['fast_5m_pct']:+.2f}٪ | تغییر ۱۵ دقیقه: {intrabar['fast_15m_pct']:+.2f}٪"
-         if intrabar.get("fast_5m_pct") is not None and intrabar.get("fast_15m_pct") is not None
-         else "📉 تغییرات یک‌دقیقه‌ای: داده در دسترس نیست"),
-        alert_text,
-        f"⚡ {alert_detail}",
-        "⚠️ هشدار لحظه‌ای به‌تنهایی سیگنال ورود شرت/لانگ نیست؛ منتظر تأیید کندل بمان.",
-        "",
-        f"🎯 آخرین تصمیم تأییدشده: {signal_label(final_signal)}",
-        f"🔎 دلیل: {reason}",
-        f"🧭 نامزد خام الگوریتم (سیگنال ورود نیست): {signal_label(analysis['candidate'])}",
-        f"📊 امتیازها: لانگ {analysis['long_score']} | شرت {analysis['short_score']}",
-        f"🪤 وضعیت تله: {analysis['trap']}",
-        "",
-        f"📊 حجم نسبت به میانگین: {volume:.2f} برابر",
-        f"⚖️ سهم خرید تیکر در آخرین کندل بسته‌شده ۱۵ دقیقه: {taker:.0f}٪",
-        f"📈 دلتا معاملات اجراشده: {analysis['trade_delta']*100:+.1f}٪" if analysis.get("trade_delta") is not None else "📈 دلتا معاملات: داده در دسترس نیست",
-        f"📚 عدم‌تعادل دفتر سفارش: {analysis['book_imbalance']*100:+.1f}٪" if analysis.get("book_imbalance") is not None else "📚 دفتر سفارش: داده در دسترس نیست",
-        "⚠️ تضاد جریان معاملات و دفتر سفارش: ورود مسدود شد" if analysis.get("flow_conflict") else " ",
-        f"📊 فاندینگ {analysis.get('funding_source') or 'فیوچرز'}: {analysis['funding']*100:.4f}٪" if analysis.get("funding") is not None else "📊 فاندینگ فیوچرز: داده در دسترس نیست",
-        f"📈 Open Interest ({analysis.get('open_interest_source') or 'نامشخص'}): {analysis['open_interest']}" if analysis.get("open_interest") is not None else "📈 Open Interest: داده در دسترس نیست",
-        f"📍 سقف بررسی‌شده: {analysis['prior_high']:,.2f}",
-        f"📍 کف بررسی‌شده: {analysis['prior_low']:,.2f}",
-    ]
-    if changed:
-        lines.append("")
-        lines.append("🔔 تصمیم ربات تغییر کرد.")
-    lines.extend([
-        "",
-        "━━━━━━━━━━━━━━━━━━",
-        "فقط کندل‌های بسته‌شده ۱۵ دقیقه بررسی می‌شوند.",
-        "تشخیص تله احتمالی است؛ معاملات پنهان یا نیت بازیگران مستقیماً قابل مشاهده نیست.",
-    ])
-    return "\n".join(lines)
+    """Send only the actionable three-way decision; hide all diagnostic details."""
+    return signal_label(final_signal)
 
 
 def telegram_send(message):
