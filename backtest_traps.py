@@ -456,7 +456,7 @@ def validate_donchian_engine():
     flat = []
     rising = []
     for i in range(500):
-        p = 100.0 if i < 250 else 100.0 + (i - 250) * 0.2
+        p = 100.0
         flat.append({
             "time": i * step, "open": p, "high": p + 0.03,
             "low": p - 0.03, "close": p, "volume": 10.0, "taker_buy": 5.0,
