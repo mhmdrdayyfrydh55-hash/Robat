@@ -6,7 +6,7 @@ import math
 import requests
 from datetime import datetime, timezone
 
-# BTC TRAP DETECTOR V7.1
+# BTC TRAP DETECTOR V7.2
 # One timeframe only: CLOSED 15-minute Binance candles.
 # Detects liquidity sweeps, failed breakouts, rejection/absorption-like candles,
 # and confirms direction without instant LONG <-> SHORT flips.
@@ -24,7 +24,7 @@ REPORT_INTERVAL_SECONDS = 900
 TIMEOUT = 15
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7.1/1.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7.2/1.0", "Accept": "application/json"})
 
 
 def log(message):
@@ -264,11 +264,9 @@ def analyze_traps(candles, context=None):
     fast_rising = fast is not None and fast_prev is not None and fast > fast_prev
     fast_falling = fast is not None and fast_prev is not None and fast < fast_prev
 
-    # Recent taker-buy share is a supporting clue only.
-    recent = candles[-3:]
-    buy_total = sum(c["taker_buy"] for c in recent)
-    total_volume = sum(c["volume"] for c in recent)
-    taker_buy_share = buy_total / total_volume if total_volume > 0 else 0.5
+    # Binance kline taker-buy base volume covers this exact CLOSED 15m candle.
+    # Core signal therefore does not depend on a truncated aggTrades sample.
+    taker_buy_share = last["taker_buy"] / last["volume"] if last["volume"] > 0 else 0.5
 
     long_score = 0
     short_score = 0
@@ -560,7 +558,7 @@ def make_report(price, analysis, final_signal, changed):
     taker = analysis["taker_buy_share"] * 100.0
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
-        "🐋 رادار تله بیت‌کوین | نسخه ۷",
+        "🐋 رادار تله بیت‌کوین | نسخه ۷.۲",
         "━━━━━━━━━━━━━━━━━━",
         f"🕒 {stamp}",
         f"💰 قیمت لحظه‌ای: {price:,.2f} تتر",
@@ -570,7 +568,7 @@ def make_report(price, analysis, final_signal, changed):
         f"🪤 وضعیت تله: {analysis['trap']}",
         "",
         f"📊 حجم نسبت به میانگین: {volume:.2f} برابر",
-        f"⚖️ سهم خرید در کندل‌ها: {taker:.0f}٪",
+        f"⚖️ سهم خرید تیکر در آخرین کندل بسته‌شده ۱۵ دقیقه: {taker:.0f}٪",
         f"📈 دلتا معاملات اجراشده: {analysis['trade_delta']*100:+.1f}٪" if analysis.get("trade_delta") is not None else "📈 دلتا معاملات: داده در دسترس نیست",
         f"📚 عدم‌تعادل دفتر سفارش: {analysis['book_imbalance']*100:+.1f}٪" if analysis.get("book_imbalance") is not None else "📚 دفتر سفارش: داده در دسترس نیست",
         "⚠️ تضاد جریان معاملات و دفتر سفارش: ورود مسدود شد" if analysis.get("flow_conflict") else " ",
@@ -620,7 +618,7 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting BTC TRAP DETECTOR V7 — 15m only")
+    log("Starting BTC TRAP DETECTOR V7.2 — 15m only")
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Secrets تلگرام ناقص است")
 
