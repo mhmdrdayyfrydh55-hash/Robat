@@ -6,7 +6,7 @@ import math
 import requests
 from datetime import datetime, timezone
 
-# BTC TRAP DETECTOR V5
+# BTC TRAP DETECTOR V6
 # One timeframe only: CLOSED 5-minute Binance candles.
 # Detects liquidity sweeps, failed breakouts, rejection/absorption-like candles,
 # and confirms direction without instant LONG <-> SHORT flips.
@@ -55,6 +55,65 @@ def ema(values, period):
     return value
 
 
+def optional_json(url, params=None):
+    try:
+        return get_json(url, params)
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        log(f"داده تکمیلی در دسترس نیست: {url} | {exc}")
+        return None
+
+
+def get_microstructure(price):
+    """Live spot order book/trade flow plus USD-M futures positioning context."""
+    context = {
+        "book_imbalance": None, "trade_delta": None,
+        "open_interest": None, "funding": None,
+        "buy_quote": None, "sell_quote": None,
+    }
+
+    book = optional_json(f"{BINANCE_BASE}/api/v3/depth",
+                         {"symbol": SYMBOL, "limit": 100})
+    if isinstance(book, dict) and book.get("bids") and book.get("asks"):
+        band = price * 0.005
+        bid_notional = sum(float(p) * float(q) for p, q in book["bids"]
+                           if float(p) >= price - band)
+        ask_notional = sum(float(p) * float(q) for p, q in book["asks"]
+                           if float(p) <= price + band)
+        total = bid_notional + ask_notional
+        if total > 0:
+            context["book_imbalance"] = (bid_notional - ask_notional) / total
+
+    trades = optional_json(f"{BINANCE_BASE}/api/v3/aggTrades",
+                           {"symbol": SYMBOL, "limit": 500})
+    if isinstance(trades, list) and trades:
+        buy_quote = 0.0
+        sell_quote = 0.0
+        for trade in trades:
+            quote = float(trade["p"]) * float(trade["q"])
+            if trade.get("m") is False:  # buyer was taker
+                buy_quote += quote
+            else:
+                sell_quote += quote
+        total = buy_quote + sell_quote
+        if total > 0:
+            context["trade_delta"] = (buy_quote - sell_quote) / total
+            context["buy_quote"] = buy_quote
+            context["sell_quote"] = sell_quote
+
+    futures_base = "https://fapi.binance.com"
+    oi = optional_json(f"{futures_base}/fapi/v1/openInterest",
+                       {"symbol": SYMBOL})
+    if isinstance(oi, dict):
+        context["open_interest"] = safe_float(oi.get("openInterest"))
+
+    premium = optional_json(f"{futures_base}/fapi/v1/premiumIndex",
+                            {"symbol": SYMBOL})
+    if isinstance(premium, dict):
+        context["funding"] = safe_float(premium.get("lastFundingRate"))
+
+    return context
+
+
 def get_market():
     raw = get_json(f"{BINANCE_BASE}/api/v3/klines", {
         "symbol": SYMBOL, "interval": "5m", "limit": 160
@@ -80,10 +139,11 @@ def get_market():
     price = safe_float(ticker.get("price"))
     if price is None:
         raise RuntimeError("قیمت لحظه‌ای بیت‌کوین دریافت نشد")
-    return candles, price
+    context = get_microstructure(price)
+    return candles, price, context
 
 
-def analyze_traps(candles):
+def analyze_traps(candles, context=None):
     if len(candles) < 60:
         raise RuntimeError("برای تحلیل تله‌ها کندل کافی وجود ندارد")
 
@@ -225,6 +285,34 @@ def analyze_traps(candles):
         short_score += 1
         short_reasons.append("برتری فروشندگان در معاملات اخیر")
 
+    # Independent live microstructure evidence. Missing feeds never create a signal.
+    context = context or {}
+    trade_delta = context.get("trade_delta")
+    book_imbalance = context.get("book_imbalance")
+    if trade_delta is not None:
+        if trade_delta >= 0.15:
+            long_score += 1
+            long_reasons.append("جریان معاملات اجراشده به نفع خریداران است")
+        elif trade_delta <= -0.15:
+            short_score += 1
+            short_reasons.append("جریان معاملات اجراشده به نفع فروشندگان است")
+
+    if book_imbalance is not None:
+        if book_imbalance >= 0.18:
+            long_score += 1
+            long_reasons.append("عمق سفارش‌های خرید در محدوده نزدیک بیشتر است")
+        elif book_imbalance <= -0.18:
+            short_score += 1
+            short_reasons.append("عمق سفارش‌های فروش در محدوده نزدیک بیشتر است")
+
+    funding = context.get("funding")
+    if funding is not None and funding >= 0.0005:
+        short_score += 1
+        short_reasons.append("فاندینگ مثبت و ازدحام احتمالی سمت لانگ")
+    elif funding is not None and funding <= -0.0005:
+        long_score += 1
+        long_reasons.append("فاندینگ منفی و ازدحام احتمالی سمت شرت")
+
     # A fresh sweep against a breakout warns against chasing the breakout.
     if sweep_high:
         long_score = min(long_score, 1)
@@ -265,6 +353,10 @@ def analyze_traps(candles):
         "prior_high": prior_high,
         "prior_low": prior_low,
         "candle_time": last["time"],
+        "book_imbalance": context.get("book_imbalance"),
+        "trade_delta": context.get("trade_delta"),
+        "open_interest": context.get("open_interest"),
+        "funding": context.get("funding"),
     }
 
 
@@ -417,7 +509,7 @@ def make_report(price, analysis, final_signal, changed):
     taker = analysis["taker_buy_share"] * 100.0
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
-        "🐋 رادار تله بیت‌کوین | نسخه ۵",
+        "🐋 رادار تله بیت‌کوین | نسخه ۶",
         "━━━━━━━━━━━━━━━━━━",
         f"🕒 {stamp}",
         f"💰 قیمت لحظه‌ای: {price:,.2f} تتر",
@@ -427,7 +519,10 @@ def make_report(price, analysis, final_signal, changed):
         f"🪤 وضعیت تله: {analysis['trap']}",
         "",
         f"📊 حجم نسبت به میانگین: {volume:.2f} برابر",
-        f"⚖️ سهم خرید در معاملات اخیر: {taker:.0f}٪",
+        f"⚖️ سهم خرید در کندل‌ها: {taker:.0f}٪",
+        f"📈 دلتا معاملات اجراشده: {analysis['trade_delta']*100:+.1f}٪" if analysis.get("trade_delta") is not None else "📈 دلتا معاملات: داده در دسترس نیست",
+        f"📚 عدم‌تعادل دفتر سفارش: {analysis['book_imbalance']*100:+.1f}٪" if analysis.get("book_imbalance") is not None else "📚 دفتر سفارش: داده در دسترس نیست",
+        f"📊 فاندینگ فیوچرز: {analysis['funding']*100:.4f}٪" if analysis.get("funding") is not None else "📊 فاندینگ: داده در دسترس نیست",
         f"📍 سقف بررسی‌شده: {analysis['prior_high']:,.2f}",
         f"📍 کف بررسی‌شده: {analysis['prior_low']:,.2f}",
     ]
@@ -473,12 +568,12 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting BTC TRAP DETECTOR V5 — 5m only")
+    log("Starting BTC TRAP DETECTOR V6 — 5m only")
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Secrets تلگرام ناقص است")
 
-    candles, price = get_market()
-    analysis = analyze_traps(candles)
+    candles, price, context = get_market()
+    analysis = analyze_traps(candles, context)
     state = load_state()
     manual = telegram_manual_request(state)
     previous = state.get("confirmed_signal", "WAIT")
