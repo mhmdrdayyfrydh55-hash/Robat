@@ -715,7 +715,75 @@ def default_state():
         "telegram_update_offset": 0,
         "strategy_version": "V7_15M",
         "last_intrabar_alert": "NONE",
+        "last_prediction_candle": 0,
+        "prediction_history": [],
+        "prediction_stats": {
+            "buy_sell_evaluated": 0, "correct": 0,
+            "incorrect": 0, "wait_evaluated": 0
+        },
     }
+
+
+def update_prediction_tracker(state, candles, analysis):
+    """Record each closed 15m call and score its direction against the close 1h later."""
+    stats = state.setdefault("prediction_stats", {
+        "buy_sell_evaluated": 0, "correct": 0,
+        "incorrect": 0, "wait_evaluated": 0
+    })
+    history = state.setdefault("prediction_history", [])
+    closes_by_time = {int(c["time"]): float(c["close"]) for c in candles}
+
+    for item in history:
+        if item.get("evaluated"):
+            continue
+        target_time = int(item.get("target_time", 0))
+        if target_time not in closes_by_time:
+            continue
+        target_price = closes_by_time[target_time]
+        entry_price = float(item["entry_price"])
+        change_pct = (target_price / entry_price - 1.0) * 100.0
+        item["evaluated"] = True
+        item["target_price"] = target_price
+        item["change_pct"] = round(change_pct, 5)
+        if item.get("signal") == "LONG":
+            correct = change_pct > 0
+        elif item.get("signal") == "SHORT":
+            correct = change_pct < 0
+        else:
+            stats["wait_evaluated"] = int(stats.get("wait_evaluated", 0)) + 1
+            item["correct"] = None
+            continue
+        item["correct"] = bool(correct)
+        stats["buy_sell_evaluated"] = int(stats.get("buy_sell_evaluated", 0)) + 1
+        key = "correct" if correct else "incorrect"
+        stats[key] = int(stats.get(key, 0)) + 1
+
+    latest = candles[-1]
+    candle_time = int(latest["time"])
+    if candle_time > int(state.get("last_prediction_candle", 0)):
+        signal = analysis.get("raw_candidate", analysis.get("candidate", "WAIT"))
+        if signal not in ("LONG", "SHORT"):
+            signal = "WAIT"
+        history.append({
+            "candle_time": candle_time,
+            "target_time": candle_time + 4 * 15 * 60 * 1000,
+            "entry_price": float(latest["close"]),
+            "signal": signal,
+            "evaluated": False,
+        })
+        state["last_prediction_candle"] = candle_time
+
+    state["prediction_history"] = history[-2000:]
+    scored = int(stats.get("buy_sell_evaluated", 0))
+    correct = int(stats.get("correct", 0))
+    accuracy = (100.0 * correct / scored) if scored else 0.0
+    log(
+        "Prediction tracker: "
+        f"evaluated={scored}, correct={correct}, "
+        f"incorrect={int(stats.get('incorrect', 0))}, "
+        f"directional_accuracy={accuracy:.2f}%, "
+        f"waits={int(stats.get('wait_evaluated', 0))}"
+    )
 
 
 def github_headers():
@@ -873,79 +941,15 @@ def confirm_signal(state, candidate, candle_time):
 
 def signal_label(signal):
     if signal == "LONG":
-        return "🟢 خرید (لانگ)"
+        return "🟢 بخر"
     if signal == "SHORT":
-        return "🔴 فروش (شرت)"
+        return "🔴 بفروش"
     return "⚪ صبر کن"
 
 
 def make_report(price, analysis, final_signal, changed, intrabar=None):
-    """Readable 15m market report; distinguish raw setup from safety-locked decision."""
-    def pct(value, digits=2):
-        return "ناموجود" if value is None else f"{value * 100:+.{digits}f}%"
-
-    def number(value, digits=3):
-        return "ناموجود" if value is None else f"{value:.{digits}f}"
-
-    candle_time = datetime.fromtimestamp(
-        int(analysis.get("candle_time", 0)) / 1000, timezone.utc
-    ).strftime("%Y-%m-%d %H:%M UTC")
-    reasons = analysis.get("reasons") or ["دلیل مشخصی ثبت نشده"]
-    raw_reasons = analysis.get("raw_reasons") or ["دلیل مشخصی ثبت نشده"]
-    raw_candidate = analysis.get("raw_candidate", analysis.get("candidate", "WAIT"))
-    candidate_label = {"LONG": "🟢 نامزد خرید", "SHORT": "🔴 نامزد فروش"}.get(raw_candidate, "⚪ بدون نامزد ورود")
-    intrabar = intrabar or {}
-    pressure = intrabar.get("direction", "NONE")
-    pressure_label = {"UP": "فشار صعودی", "DOWN": "فشار نزولی"}.get(pressure, "بدون فشار سریع")
-    lines = [
-        "📊 گزارش تحلیل بیت‌کوین | تایم‌فریم ۱۵ دقیقه",
-        f"💵 قیمت لحظه‌ای Binance: {price:,.2f} USDT",
-        f"🌐 مرجع مستقل CoinGecko: {analysis.get('coingecko_price_usd') or 'ناموجود'} USD",
-        f"↔️ اختلاف تقریبی CoinGecko با Binance: {analysis.get('coingecko_vs_binance_pct'):+.3f}%" if analysis.get("coingecko_vs_binance_pct") is not None else "↔️ اختلاف منابع: ناموجود",
-        f"🕒 کندل بسته‌شده: {candle_time}",
-        "",
-        f"🧪 ارزیابی خام الگوریتم: {candidate_label} (صرفاً پژوهشی)",
-        "🧭 وضعیت ساختار بازار:",
-        f"• روند ۱ساعته/۴ساعته: {analysis.get('higher_timeframe_trend', 'نامشخص')}",
-        f"• امتیاز خریدار: {analysis.get('long_score', 0)} | امتیاز فروشنده: {analysis.get('short_score', 0)}",
-        f"• وضعیت نقدینگی: {analysis.get('trap', 'نامشخص')}",
-        f"• سهم خرید تیکر: {pct(analysis.get('taker_buy_share'))}",
-        f"• دلتا معاملات اجراشده: {pct(analysis.get('trade_delta'))}",
-        f"• عدم‌تعادل دفتر سفارش: {pct(analysis.get('book_imbalance'))}",
-        f"• فاندینگ Binance: {pct(analysis.get('funding'), 4)}",
-        f"• فشار سریع قیمت: {pressure_label} ({intrabar.get('severity', 'NONE')})",
-        "",
-        "🔎 دلایل تصمیم:",
-    ]
-    ichi = analysis.get("ichimoku") or {}
-    lines.extend(["", "☁️ تحلیل ایچیموکو (۹،۲۶،۵۲) — فقط کندل بسته‌شده:"])
-    for tf in ("۵ دقیقه", "۱۵ دقیقه", "۱ ساعت", "۴ ساعت"):
-        item = ichi.get(tf) or {"status": "ناموجود", "setup": "داده نیست"}
-        lines.append(
-            f"• {tf}: {item.get('status', 'ناموجود')} | "
-            f"{item.get('setup', 'نامشخص')} | "
-            f"تنکان: {number(item.get('tenkan'), 2)} | "
-            f"کیجون: {number(item.get('kijun'), 2)} | "
-            f"ابر: {number(item.get('cloud_bottom'), 2)} تا {number(item.get('cloud_top'), 2)}"
-        )
-    lines.append("⚠️ وضعیت ایچیموکو به‌تنهایی سیگنال قطعی یا اجرای معامله نیست.")
-    lines.append("دلایل نامزد خام:")
-    lines.extend(f"• {reason}" for reason in raw_reasons[:3])
-    lines.append("وضعیت ایمنی:")
-    lines.extend(f"• {reason}" for reason in reasons[:3])
-    if analysis.get("flow_conflict"):
-        lines.append("⚠️ جریان معاملات و دفتر سفارش با هم تعارض دارند.")
-    lines.extend([
-        "",
-        "🟢 خرید",
-        "🔴 فروش",
-        "⚪ صبر کن",
-        "",
-        f"🎯 تصمیم نهایی ربات: {signal_label(final_signal)}",
-    ])
-    if not LIVE_SIGNALS_ENABLED:
-        lines.append("🔒 قفل معامله زنده فعال است؛ این گزارش توصیه ورود واقعی نیست.")
-    return "\n".join(lines)
+    # Telegram output is intentionally restricted to the three requested labels.
+    return signal_label(final_signal)
 
 
 def telegram_send(message):
@@ -997,6 +1001,7 @@ def main():
     analysis["raw_reasons"] = list(analysis.get("reasons") or [])
     intrabar = detect_intrabar_pressure(price, candles, analysis)
     state = load_state()
+    update_prediction_tracker(state, candles, analysis)
     manual = telegram_manual_request(state)
     previous = state.get("confirmed_signal", "WAIT")
     is_new_closed_candle = analysis["candle_time"] > int(state.get("last_candle", 0))
@@ -1038,7 +1043,10 @@ def main():
     # are included in the next report instead of causing extra messages.
     should_send = manual or changed or due
 
-    report = make_report(price, analysis, final_signal,
+    # Show the raw research direction, while the separate live-entry safety
+    # lock remains disabled and no exchange orders are submitted.
+    display_signal = analysis.get("raw_candidate", "WAIT")
+    report = make_report(price, analysis, display_signal,
                          changed or previous != final_signal, intrabar)
     log("\n" + report + "\n")
 
