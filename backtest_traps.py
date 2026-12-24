@@ -477,6 +477,272 @@ def validate_donchian_engine():
     print("آزمون موتور شکست روند/حدضرر ATR: ۳ مورد موفق")
 
 
+
+
+def ema_series(values, period):
+    """Causal EMA series; each value uses only observations up to its index."""
+    result = [None] * len(values)
+    if len(values) < period:
+        return result
+    current = sum(values[:period]) / period
+    result[period - 1] = current
+    alpha = 2.0 / (period + 1.0)
+    for i in range(period, len(values)):
+        current = alpha * values[i] + (1.0 - alpha) * current
+        result[i] = current
+    return result
+
+
+def simulate_trend_pullback(candles, stop_atr=1.6, reward_r=2.2, max_hold=32):
+    """Fixed multi-timeframe trend + 15m pullback/reclaim system; research only."""
+    from bisect import bisect_right
+
+    if len(candles) < 700:
+        return [], 0.0
+
+    step = 15 * 60 * 1000
+    hourly = detector.aggregate_closed_candles(candles, 4)
+    four_hour = detector.aggregate_closed_candles(candles, 16)
+    h1_times = [x["time"] for x in hourly]
+    h4_times = [x["time"] for x in four_hour]
+    h1_fast = ema_series([x["close"] for x in hourly], 20)
+    h1_slow = ema_series([x["close"] for x in hourly], 50)
+    h4_fast = ema_series([x["close"] for x in four_hour], 20)
+
+    closes = [x["close"] for x in candles]
+    ema20 = ema_series(closes, 20)
+    ema50 = ema_series(closes, 50)
+    atr = [None] * len(candles)
+    rsi = [None] * len(candles)
+    gains = [0.0] * len(candles)
+    losses = [0.0] * len(candles)
+    changes = [0.0] * len(candles)
+    for i in range(1, len(candles)):
+        changes[i] = closes[i] - closes[i - 1]
+    for i in range(14, len(candles)):
+        trs = []
+        for j in range(i - 13, i + 1):
+            prev_close = closes[j - 1]
+            bar = candles[j]
+            trs.append(max(bar["high"] - bar["low"],
+                           abs(bar["high"] - prev_close),
+                           abs(bar["low"] - prev_close)))
+        atr[i] = sum(trs) / 14.0
+        ups = sum(max(changes[j], 0.0) for j in range(i - 13, i + 1))
+        dns = sum(max(-changes[j], 0.0) for j in range(i - 13, i + 1))
+        rsi[i] = 100.0 if dns == 0 else 100.0 - 100.0 / (1.0 + ups / dns)
+
+    trades = []
+    position = None
+    equity = 1.0
+    peak = 1.0
+    max_dd = 0.0
+    cooldown_until = -1
+
+    # Start after enough 4h/1h history for stable regime indicators.
+    for i in range(500, len(candles) - 1):
+        bar = candles[i]
+        if position is not None:
+            exit_price = None
+            reason = None
+            if position["side"] == "LONG":
+                if bar["open"] <= position["stop"]:
+                    exit_price, reason = bar["open"], "gap_stop"
+                elif bar["low"] <= position["stop"]:
+                    exit_price, reason = position["stop"], "stop"
+                elif bar["open"] >= position["target"]:
+                    exit_price, reason = bar["open"], "gap_target"
+                elif bar["high"] >= position["target"]:
+                    exit_price, reason = position["target"], "target"
+            else:
+                if bar["open"] >= position["stop"]:
+                    exit_price, reason = bar["open"], "gap_stop"
+                elif bar["high"] >= position["stop"]:
+                    exit_price, reason = position["stop"], "stop"
+                elif bar["open"] <= position["target"]:
+                    exit_price, reason = bar["open"], "gap_target"
+                elif bar["low"] <= position["target"]:
+                    exit_price, reason = position["target"], "target"
+            if exit_price is None and i >= position["exit_index"]:
+                exit_price, reason = bar["close"], "time"
+            if exit_price is not None:
+                result = net_return(position["side"], position["entry"], exit_price)
+                equity *= (1.0 + result)
+                peak = max(peak, equity)
+                max_dd = max(max_dd, (peak - equity) / peak if peak else 0.0)
+                trades.append({
+                    "signal": position["side"],
+                    "signal_time": position["signal_time"],
+                    "entry_time": position["entry_time"],
+                    "exit_time": bar["time"],
+                    "entry": position["entry"],
+                    "exit": exit_price,
+                    "net": result,
+                    "equity": equity,
+                    "exit_reason": reason,
+                })
+                position = None
+                cooldown_until = i + 4
+            if position is not None:
+                continue
+
+        if i <= cooldown_until or ema20[i] is None or ema50[i] is None or atr[i] is None or rsi[i] is None or atr[i] <= 0:
+            continue
+
+        # A higher-timeframe candle is usable only if it had fully closed by
+        # the close of this 15m signal candle. No partial 1h/4h bar is read.
+        signal_close_ms = bar["time"] + step
+        h1_idx = bisect_right(h1_times, signal_close_ms - 60 * 60 * 1000) - 1
+        h4_idx = bisect_right(h4_times, signal_close_ms - 4 * 60 * 60 * 1000) - 1
+        if h1_idx < 0 or h4_idx < 0 or h1_fast[h1_idx] is None or h1_slow[h1_idx] is None or h4_fast[h4_idx] is None:
+            continue
+
+        up_regime = (
+            h1_fast[h1_idx] > h1_slow[h1_idx]
+            and four_hour[h4_idx]["close"] > h4_fast[h4_idx]
+            and ema20[i] > ema50[i]
+        )
+        down_regime = (
+            h1_fast[h1_idx] < h1_slow[h1_idx]
+            and four_hour[h4_idx]["close"] < h4_fast[h4_idx]
+            and ema20[i] < ema50[i]
+        )
+        if not up_regime and not down_regime:
+            continue
+
+        # Pullback must have occurred in one of the previous four CLOSED bars.
+        touched_long = any(
+            candles[j]["low"] <= ema20[j] + 0.25 * atr[j]
+            and candles[j]["close"] > ema50[j]
+            for j in range(i - 4, i)
+            if j >= 50 and ema20[j] is not None and atr[j] is not None
+        )
+        touched_short = any(
+            candles[j]["high"] >= ema20[j] - 0.25 * atr[j]
+            and candles[j]["close"] < ema50[j]
+            for j in range(i - 4, i)
+            if j >= 50 and ema20[j] is not None and atr[j] is not None
+        )
+
+        side = None
+        if up_regime and touched_long and bar["close"] > bar["open"] and bar["close"] > candles[i - 1]["high"] and 50 <= rsi[i] <= 70:
+            side = "LONG"
+        elif down_regime and touched_short and bar["close"] < bar["open"] and bar["close"] < candles[i - 1]["low"] and 30 <= rsi[i] <= 50:
+            side = "SHORT"
+        if side is None:
+            continue
+
+        entry_index = i + 1
+        entry = candles[entry_index]["open"]
+        distance = atr[i] * stop_atr
+        if entry <= 0 or distance <= 0:
+            continue
+        if side == "LONG":
+            stop, target = entry - distance, entry + distance * reward_r
+        else:
+            stop, target = entry + distance, entry - distance * reward_r
+        if stop <= 0 or target <= 0:
+            continue
+        position = {
+            "side": side,
+            "signal_time": bar["time"],
+            "entry_time": candles[entry_index]["time"],
+            "entry": entry,
+            "stop": stop,
+            "target": target,
+            "exit_index": min(entry_index + max_hold - 1, len(candles) - 1),
+        }
+
+    return trades, max_dd
+
+
+def validate_trend_pullback_engine():
+    """Deterministic checks for flat-market rejection and next-bar execution."""
+    step = 15 * 60 * 1000
+    flat = []
+    rising = []
+    for i in range(1600):
+        p = 100.0
+        flat.append({
+            "time": i * step, "open": p, "high": p + 0.03,
+            "low": p - 0.03, "close": p, "volume": 10.0, "taker_buy": 5.0,
+        })
+        q = 100.0 + i * 0.025
+        # A short controlled pullback followed by a bullish reclaim.
+        if 1100 <= i <= 1103:
+            q -= (i - 1099) * 0.18
+        elif i == 1104:
+            q += 0.45
+        rising.append({
+            "time": i * step, "open": q - 0.015, "high": q + 0.025,
+            "low": q - (0.22 if 1100 <= i <= 1103 else 0.025),
+            "close": q, "volume": 10.0, "taker_buy": 5.0,
+        })
+    no_trades, _ = simulate_trend_pullback(flat)
+    if no_trades:
+        raise RuntimeError("بازار تخت نباید استراتژی پول‌بک روندی را فعال کند")
+    trades, _ = simulate_trend_pullback(rising)
+    if any(t["entry_time"] <= t["signal_time"] for t in trades):
+        raise RuntimeError("ورود استراتژی پول‌بک نباید قبل یا هم‌زمان با کندل سیگنال باشد")
+    print(f"آزمون استراتژی روند/پول‌بک: بازار تخت رد شد؛ معاملات مصنوعی={len(trades)}")
+
+
+def research_trend_pullback(candles):
+    """Evaluate one fixed, predeclared rule on three sequential OOS windows."""
+    print("--- استراتژی مستقل: روند ۱ساعته/۴ساعته + پول‌بک و بازپس‌گیری EMA20 در ۱۵دقیقه ---")
+    boundaries = (0.55, 0.70, 0.85, 1.0)
+    all_oos = []
+    for fold in range(3):
+        start = int(len(candles) * boundaries[fold])
+        end = int(len(candles) * boundaries[fold + 1])
+        segment = candles[max(0, start - 600):end]
+        trades, dd = simulate_trend_pullback(segment)
+        start_time = candles[start]["time"]
+        trades = [t for t in trades if t["signal_time"] >= start_time]
+        if trades:
+            wins = [t["net"] for t in trades if t["net"] > 0]
+            losses = [t["net"] for t in trades if t["net"] <= 0]
+            avg = sum(t["net"] for t in trades) / len(trades)
+            pf = sum(wins) / abs(sum(losses)) if losses and sum(losses) else float("inf")
+            compound = 1.0
+            peak = 1.0
+            fold_dd = 0.0
+            for trade in trades:
+                compound *= 1.0 + trade["net"]
+                peak = max(peak, compound)
+                fold_dd = max(fold_dd, (peak - compound) / peak if peak else 0.0)
+            print(
+                f"آزمون مستقل {fold + 1}: n={len(trades)} برد={len(wins)/len(trades)*100:.1f}% "
+                f"میانگین خالص={avg*100:+.3f}% بازده مرکب={(compound-1)*100:+.2f}% "
+                f"افت سرمایه={fold_dd*100:.2f}% PF={pf:.2f}"
+            )
+            all_oos.extend(trades)
+        else:
+            print(f"آزمون مستقل {fold + 1}: هیچ معامله‌ای ثبت نشد.")
+    if not all_oos:
+        print("حکم: نمونه معاملاتی کافی نیست؛ استراتژی تأیید نشد.")
+        return
+    wins = [t["net"] for t in all_oos if t["net"] > 0]
+    losses = [t["net"] for t in all_oos if t["net"] <= 0]
+    avg = sum(t["net"] for t in all_oos) / len(all_oos)
+    pf = sum(wins) / abs(sum(losses)) if losses and sum(losses) else float("inf")
+    compound = 1.0
+    peak = 1.0
+    total_dd = 0.0
+    for trade in all_oos:
+        compound *= 1.0 + trade["net"]
+        peak = max(peak, compound)
+        total_dd = max(total_dd, (peak - compound) / peak if peak else 0.0)
+    print(
+        f"تجمیع سه آزمون: n={len(all_oos)} برد={len(wins)/len(all_oos)*100:.1f}% "
+        f"میانگین خالص={avg*100:+.3f}% بازده مرکب={(compound-1)*100:+.2f}% "
+        f"افت سرمایه={total_dd*100:.2f}% PF={pf:.2f}"
+    )
+    if len(all_oos) >= 60 and avg > 0 and pf > 1.10:
+        print("حکم: نامزد paper trading؛ هنوز مجوز معامله زنده نیست.")
+    else:
+        print("حکم: استراتژی در آزمون مستقل تأیید نشد؛ قفل سیگنال زنده بسته می‌ماند.")
+
 def research_donchian(candles):
     """Expanding walk-forward validation; never select a negative training edge."""
     grid = [
@@ -559,6 +825,7 @@ def main():
     validate_intrabar_pressure()
     validate_multitimeframe_trend()
     validate_donchian_engine()
+    validate_trend_pullback_engine()
     print("آزمون فرمول سود و زیان لانگ/شرت: موفق")
     print(f"BTC TRAP DETECTOR | بک‌تست تشخیصی | {DAYS} روز | کندل ۱۵ دقیقه")
     candles = fetch_history()
@@ -637,6 +904,7 @@ def main():
     else:
         print("هیچ تنظیمی با حداقل ۳۰ معامله در داده آموزشی پیدا نشد؛ نتیجه قابل ارزیابی نیست.")
     research_donchian(candles)
+    research_trend_pullback(candles)
     print("--- محدودیت‌ها ---")
     print("بخش ۳۰٪ پایانی جداگانه گزارش می‌شود؛ این holdout ساده است، نه تضمین تعمیم‌پذیری.")
     print("این آزمایش فقط کندل‌های اسپات Binance را دارد؛ دفتر سفارش، معاملات لحظه‌ای و لیکوییدیشن تاریخی وارد بک‌تست نشده‌اند.")
