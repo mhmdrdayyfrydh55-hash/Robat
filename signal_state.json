@@ -1,11 +1,11 @@
 {
-  "confirmed_signal": "LONG",
+  "confirmed_signal": "WAIT",
   "previous_direction": "LONG",
-  "pending_signal": "SHORT",
-  "pending_count": 1,
-  "last_candle": 1798128900000,
-  "last_sent_signal": "LONG",
-  "last_sent_time": 1798130328,
+  "pending_signal": "WAIT",
+  "pending_count": 0,
+  "last_candle": 1798129800000,
+  "last_sent_signal": "WAIT",
+  "last_sent_time": 1798131552,
   "telegram_update_offset": 0,
   "strategy_version": "V7_15M"
 }
