@@ -723,7 +723,7 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
         "",
         f"🎯 آخرین تصمیم تأییدشده: {signal_label(final_signal)}",
         f"🔎 دلیل: {reason}",
-        f"🧭 جهت خام کندل فعلی: {signal_label(analysis['candidate'])}",
+        f"🧭 نامزد خام الگوریتم (سیگنال ورود نیست): {signal_label(analysis['candidate'])}",
         f"📊 امتیازها: لانگ {analysis['long_score']} | شرت {analysis['short_score']}",
         f"🪤 وضعیت تله: {analysis['trap']}",
         "",
@@ -790,17 +790,23 @@ def main():
     manual = telegram_manual_request(state)
     previous = state.get("confirmed_signal", "WAIT")
     is_new_closed_candle = analysis["candle_time"] > int(state.get("last_candle", 0))
-    final_signal, changed = confirm_signal(
-        state, analysis["candidate"], analysis["candle_time"]
-    )
 
-    # The current candle-only holdout is materially loss-making. Do not expose
-    # unvalidated LONG/SHORT calls as actionable signals by default.
-    if not LIVE_SIGNALS_ENABLED:
-        final_signal = "WAIT"
-        changed = False
+    # Never update hidden LONG/SHORT confirmation state while live entries are locked.
+    if LIVE_SIGNALS_ENABLED:
+        final_signal, changed = confirm_signal(
+            state, analysis["candidate"], analysis["candle_time"]
+        )
+    else:
+        final_signal, changed = "WAIT", False
+        state["confirmed_signal"] = "WAIT"
+        state["previous_direction"] = "WAIT"
+        state["pending_signal"] = "WAIT"
+        state["pending_count"] = 0
+        state["last_candle"] = max(
+            int(state.get("last_candle", 0)), int(analysis["candle_time"])
+        )
         analysis["reasons"] = [
-            "سیگنال ورود فعلاً قفل است: استراتژی در بک‌تست خارج از نمونه سوددهی خالص نشان نداده؛ این گزارش فقط پایش بازار است"
+            "قفل ایمنی ورود فعال است: بک‌تست خارج از نمونه زیان‌ده بوده؛ این گزارش فقط پایش بازار است"
         ]
 
     if not is_new_closed_candle and LIVE_SIGNALS_ENABLED:
