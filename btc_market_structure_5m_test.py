@@ -103,12 +103,17 @@ def run(kind, rows, z):
         ts,o,hh,ll,cc,v=rows[i]
         if pos:
             side=pos["side"]; age=i-pos["i"]
-            stop_hit=ll<=pos["stop"] if side==1 else hh>=pos["stop"]
-            target_hit=hh>=pos["target"] if side==1 else ll<=pos["target"]
-            # conservative: stop first if both touched in one candle
+            stop_hit=(ll<=pos["stop"] or o<=pos["stop"]) if side==1 else (hh>=pos["stop"] or o>=pos["stop"])
+            target_hit=(hh>=pos["target"] or o>=pos["target"]) if side==1 else (ll<=pos["target"] or o<=pos["target"])
+            # Gap-aware fills: stop fills at the worse of open/stop; target limit gets the better of open/target.
+            # If both levels are touched in one candle, conservatively assume stop first.
             exit_price=None; reason=None
-            if stop_hit: exit_price=pos["stop"]; reason="stop"
-            elif target_hit: exit_price=pos["target"]; reason="target"
+            if stop_hit:
+                exit_price=min(o,pos["stop"]) if side==1 else max(o,pos["stop"])
+                reason="stop"
+            elif target_hit:
+                exit_price=max(o,pos["target"]) if side==1 else min(o,pos["target"])
+                reason="target"
             elif age>=36 or (kind=="trend" and ((side==1 and cc<e20[i]) or (side==-1 and cc>e20[i]))):
                 exit_price=rows[i+1][1]; reason="signal_or_time"
             if exit_price is not None:
@@ -123,7 +128,21 @@ def run(kind, rows, z):
                 if risk>0:
                     pos={"side":side,"entry":entry,"i":i+1,"time":rows[i+1][0],
                          "stop":entry-side*risk,"target":entry+side*3*risk}
+    # Close any remaining position at the final available close; do not silently discard it.
+    if pos:
+        side=pos["side"]; exit_price=rows[-1][4]
+        entry=pos["entry"]*(1+side*SLIP); out=exit_price*(1-side*SLIP)
+        net=side*(out-entry)/entry-2*FEE
+        trades.append({"time":pos["time"],"net":net,"reason":"end_of_data"})
     return trades
+
+def buy_hold(rows, lo_year, hi_year):
+    selected=[x for x in rows if lo_year<=datetime.fromtimestamp(x[0]/1000,tz=timezone.utc).year<=hi_year]
+    if len(selected)<2: return None
+    first,last=selected[0][1],selected[-1][4]
+    # Long-only 1x benchmark, with the same round-trip fee/slippage assumption.
+    entry=first*(1+SLIP); out=last*(1-SLIP)
+    return round(100*((out-entry)/entry-2*FEE),2)
 
 def metrics(trades, lo_year, hi_year):
     t=[x for x in trades if lo_year<=datetime.fromtimestamp(x["time"]/1000,tz=timezone.utc).year<=hi_year]
@@ -151,7 +170,9 @@ def main():
         print("TRAIN_2022_2023",metrics(t,2022,2023))
         print("VALIDATION_2024",metrics(t,2024,2024))
         print("OOS_2025_2026",metrics(t,2025,2026))
+        print("BUY_HOLD_BENCHMARK net_pct train=",buy_hold(rows,2022,2023),
+              "validation=",buy_hold(rows,2024,2024),"oos=",buy_hold(rows,2025,2026))
         if len(t)<200: print("WARNING insufficient total trades for reliable evaluation")
-    print("COSTS fee=0.04%/side slippage=0.02%/side leverage=1x funding=excluded (optimistic)")
+    print("COSTS fee=0.04%/side slippage=0.02%/side leverage=1x funding=excluded (optimistic); gap-aware stop/target fills; final open position force-closed")
     print("RULES fixed: entry next 5m open; ATR14 stop=1.5x; target=3x; max hold=36 bars; stop-first on same-bar stop/target; one position per strategy; no parameter optimization")
 if __name__=="__main__": main()
