@@ -176,12 +176,32 @@ def collect():
     buy_pct = 100.0 * totals["buy"] / total
     sell_pct = 100.0 * totals["sell"] / total
     delta_pct = 100.0 * (totals["buy"] - totals["sell"]) / total
-    direction = "تقریباً متعادل" if abs(delta_pct) < 3.0 else (
-        "خرید تهاجمی بیشتر" if delta_pct > 0 else "فروش تهاجمی بیشتر")
+    # A "heavy" side requires both a meaningful aggregate imbalance and
+    # confirmation from most exchanges, not merely a tiny percentage edge.
+    buy_votes = sum(1 for v in per_venue if v["buy"] > v["sell"])
+    sell_votes = sum(1 for v in per_venue if v["sell"] > v["buy"])
+    venue_count = len(per_venue)
+    buy_consensus = buy_votes / venue_count
+    sell_consensus = sell_votes / venue_count
+    if delta_pct >= 20.0 and buy_consensus >= 0.67:
+        direction = "🟢 خرید سنگین"
+    elif delta_pct >= 10.0 and buy_consensus >= 0.60:
+        direction = "🟢 برتری محسوس خریداران"
+    elif delta_pct <= -20.0 and sell_consensus >= 0.67:
+        direction = "🔴 فروش سنگین"
+    elif delta_pct <= -10.0 and sell_consensus >= 0.60:
+        direction = "🔴 برتری محسوس فروشندگان"
+    elif abs(delta_pct) < 6.0:
+        direction = "⚪ فشار تقریباً متعادل"
+    else:
+        direction = "🟡 اختلاف بین صرافی‌ها / فشار نامطمئن"
     return {"ok": True, "venues": venues, "per_venue": per_venue,
             "start": common_start, "end": common_end, "common_seconds": common_seconds,
             "buy": totals["buy"], "sell": totals["sell"], "buy_pct": buy_pct,
             "sell_pct": sell_pct, "delta_pct": delta_pct, "direction": direction,
+            "buy_votes": buy_votes, "sell_votes": sell_votes,
+            "venue_count": venue_count, "buy_consensus": buy_consensus,
+            "sell_consensus": sell_consensus,
             "errors": errors, "skipped": skipped}
 
 
@@ -210,7 +230,10 @@ def build_report(result):
                   f"🟢 خرید تهاجمی: {result['buy_pct']:.2f}% | {fmt_usd(result['buy'])}",
                   f"🔴 فروش تهاجمی: {result['sell_pct']:.2f}% | {fmt_usd(result['sell'])}",
                   f"⚖️ دلتا: {result['delta_pct']:+.2f}%",
-                  f"📊 جمع‌بندی: {result['direction']}", "", "تفکیک صرافی‌ها:"]
+                  f"📊 تشخیص فشار: {result['direction']}",
+                  f"🧭 تأیید صرافی‌ها: خرید {result['buy_votes']}/{result['venue_count']} | فروش {result['sell_votes']}/{result['venue_count']}",
+                  "معیار فشار سنگین: سهم یک طرف حداقل 60% تا 40% و تأیید دست‌کم 2/3 صرافی‌ها.",
+                  "", "تفکیک صرافی‌ها:"]
         for venue in result["per_venue"]:
             gross = venue["buy"] + venue["sell"]
             share = 100 * venue["buy"] / gross if gross else 50.0
