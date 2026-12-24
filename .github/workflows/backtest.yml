@@ -8,6 +8,8 @@ on:
       - "orderflow_research.py"
       - "liquidity_sweep_research.py"
       - "whale_analyzer.py"
+      - "btc_aggtrade_orderflow_test.py"
+      - "wonyotti_mean_reversion_backtest.py"
       - ".github/workflows/backtest.yml"
   workflow_dispatch:
 
@@ -18,10 +20,9 @@ concurrency:
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       PYTHONUNBUFFERED: "1"
-      BACKTEST_DAYS: "180"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,13 +32,7 @@ jobs:
           python-version: "3.11"
       - name: Install dependency
         run: pip install requests==2.32.5
-      - name: Validate Python syntax
-        run: python -m py_compile whale_analyzer.py backtest_traps.py reverse_research.py orderflow_research.py liquidity_sweep_research.py
-      - name: Reuse completed baseline; test new research variants
-        run: echo "Baseline V7 was already evaluated; running only new walk-forward research to avoid repeating the expensive baseline simulation."
-      - name: Run inverted-signal walk-forward research
-        run: python reverse_research.py
-      - name: Run order-flow and multi-timeframe walk-forward research
-        run: python orderflow_research.py
-      - name: Run liquidity-sweep walk-forward research
-        run: python liquidity_sweep_research.py
+      - name: Validate Wonyotti research script
+        run: python -m py_compile wonyotti_mean_reversion_backtest.py
+      - name: Run Wonyotti-style mean-reversion approximation
+        run: python -u wonyotti_mean_reversion_backtest.py
