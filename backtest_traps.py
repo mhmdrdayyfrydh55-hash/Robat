@@ -139,7 +139,7 @@ def report(candles, horizon):
     compounded = trades[-1]["equity"] - 1.0
 
     print(
-        f"{horizon * 5:>2}m | n={len(trades):4d} | "
+        f"{horizon * 15:>3}m | n={len(trades):4d} | "
         f"برد={len(wins)/len(trades)*100:5.1f}% | "
         f"میانگین خالص={avg_net*100:+.3f}% | "
         f"بازده مرکب={compounded*100:+.2f}% | "
