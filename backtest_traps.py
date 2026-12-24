@@ -104,7 +104,7 @@ def net_return(signal, raw_entry, raw_exit):
     return gross - fee_cost
 
 
-def simulate(candles, horizon, min_score=3, min_gap=2, follow_through=False):
+def simulate(candles, horizon, min_score=3, min_gap=2, follow_through=False, allowed_side=None):
     state = detector.default_state()
     trades = []
     position = None
@@ -137,8 +137,11 @@ def simulate(candles, horizon, min_score=3, min_gap=2, follow_through=False):
 
         window = candles[max(0, i - 399):i + 1]
         analysis = detector.analyze_traps(window, min_score=min_score, min_gap=min_gap)
+        candidate = analysis["candidate"]
+        if allowed_side in ("LONG", "SHORT") and candidate != allowed_side:
+            candidate = "WAIT"
         signal, changed = detector.confirm_signal(
-            state, analysis["candidate"], analysis["candle_time"]
+            state, candidate, analysis["candle_time"]
         )
 
         if position is not None:
@@ -197,8 +200,8 @@ def simulate(candles, horizon, min_score=3, min_gap=2, follow_through=False):
     return trades, max_drawdown, skipped_while_in_position
 
 
-def report(candles, horizon, label='کل داده', min_score=3, min_gap=2, follow_through=False):
-    trades, max_dd, skipped = simulate(candles, horizon, min_score=min_score, min_gap=min_gap, follow_through=follow_through)
+def report(candles, horizon, label='کل داده', min_score=3, min_gap=2, follow_through=False, allowed_side=None):
+    trades, max_dd, skipped = simulate(candles, horizon, min_score=min_score, min_gap=min_gap, follow_through=follow_through, allowed_side=allowed_side)
     if not trades:
         print(f"{label} | {horizon * 15:>2}m | معامله کامل‌شده‌ای وجود ندارد")
         return
@@ -375,6 +378,18 @@ def main():
     print("--- بخش پایانی ۳۰٪ (خارج از نمونه زمانی) ---")
     for horizon in HORIZONS:
         report(test, horizon, "۳۰٪ آخر")
+
+    print("--- آزمون جداگانه لانگ و شرت؛ انتخاب سمت فقط با ۷۰٪ اول ---")
+    side_candidates = []
+    for side in ("LONG", "SHORT"):
+        trades, _, _ = simulate(train, 4, allowed_side=side)
+        avg_net = sum(t["net"] for t in trades) / len(trades) if trades else -1.0
+        side_candidates.append((avg_net, side, len(trades)))
+        print(f"آموزش {side}: تعداد={len(trades)}، میانگین خالص={avg_net*100:+.3f}%")
+    best_side = max(side_candidates, key=lambda x: x[0])
+    print(f"سمت منتخب فقط بر اساس آموزش: {best_side[1]}؛ اکنون ارزیابی جداگانه روی ۳۰٪ پایانی")
+    for horizon in HORIZONS:
+        report(test, horizon, f"آزمون فقط {best_side[1]}", allowed_side=best_side[1])
     print("--- آزمون فیلتر تأیید ادامه حرکت؛ فقط پژوهشی، بدون تغییر سیگنال زنده ---")
     print("قانون: پس از نامزد خرید/فروش، کندل ۱۵ دقیقه بعد باید در همان جهت بسته شود؛ ورود در بازشدن کندل بعدی.")
     for horizon in HORIZONS:
