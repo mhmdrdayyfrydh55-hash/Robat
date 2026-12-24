@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Cross-exchange BTC USDT perpetual-futures taker-flow monitor.
+
+Uses ONLY public futures/perpetual trade feeds. Reports the common timestamp
+interval covered by responding venues; partial snapshots are never mislabeled
+as complete 5m/15m windows.
+"""
+import os
+from datetime import datetime, timezone
+import requests
+
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+SYMBOL = "BTCUSDT"
+TIMEOUT = 12
+MIN_VENUES = 3
+MIN_COMMON_SECONDS = 15
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": "BTC-Futures-Global-Flow/1.0", "Accept": "application/json"})
+
+
+def get_json(url, params=None):
+    response = SESSION.get(url, params=params, timeout=TIMEOUT)
+    response.raise_for_status()
+    return response.json()
+
+
+def num(value):
+    result = float(value)
+    if result < 0 or result != result or result in (float("inf"), float("-inf")):
+        raise ValueError("invalid numeric field")
+    return result
+
+
+def pack_venue(name, rows, timestamp_key, price_key, qty_fn, side_fn):
+    trades = []
+    for row in rows:
+        try:
+            ts = int(row[timestamp_key])
+            price = num(row[price_key])
+            qty = num(qty_fn(row))
+            side = side_fn(row)
+            if ts > 0 and price > 0 and qty > 0 and side in ("buy", "sell"):
+                trades.append({"ts": ts, "side": side, "usd": price * qty})
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    if not trades:
+        raise ValueError("no valid public futures trades")
+    trades.sort(key=lambda x: x["ts"])
+    return {"name": name, "trades": trades, "oldest": trades[0]["ts"], "newest": trades[-1]["ts"]}
+
+
+def fetch_binance():
+    # USD-M perpetual futures only. m=true => buyer maker, seller taker.
+    rows = get_json("https://fapi.binance.com/fapi/v1/aggTrades",
+                    {"symbol": SYMBOL, "limit": 1000})
+    return pack_venue("Binance USD-M", rows, "T", "p",
+                      lambda r: r["q"], lambda r: "sell" if r.get("m") is True else "buy")
+
+
+def fetch_bybit():
+    payload = get_json("https://api.bybit.com/v5/market/recent-trade",
+                       {"category": "linear", "symbol": SYMBOL, "limit": 1000})
+    if payload.get("retCode") != 0:
+        raise ValueError("Bybit API returned an error")
+    rows = (payload.get("result") or {}).get("list") or []
+    return pack_venue("Bybit USDT Perpetual", rows, "time", "price",
+                      lambda r: r["size"], lambda r: str(r.get("side", "")).lower())
+
+
+def fetch_bitget():
+    payload = get_json("https://api.bitget.com/api/v2/mix/market/fills",
+                       {"productType": "USDT-FUTURES", "symbol": SYMBOL, "limit": 100})
+    if payload.get("code") != "00000":
+        raise ValueError("Bitget API returned an error")
+    rows = payload.get("data") or []
+    return pack_venue("Bitget USDT Futures", rows, "ts", "price",
+                      lambda r: r["size"], lambda r: str(r.get("side", "")).lower())
+
+
+def fetch_okx():
+    # OKX SWAP trade size is in contracts, not BTC; convert using contract metadata.
+    meta = get_json("https://www.okx.com/api/v5/public/instruments",
+                    {"instType": "SWAP", "instId": "BTC-USDT-SWAP"})
+    if meta.get("code") != "0" or not meta.get("data"):
+        raise ValueError("OKX instrument metadata unavailable")
+    instrument = meta["data"][0]
+    ct_val = num(instrument["ctVal"])
+    ct_ccy = str(instrument.get("ctValCcy", "")).upper()
+    payload = get_json("https://www.okx.com/api/v5/market/trades",
+                       {"instId": "BTC-USDT-SWAP", "limit": 500})
+    if payload.get("code") != "0":
+        raise ValueError("OKX trades API returned an error")
+    rows = payload.get("data") or []
+
+    def base_qty(row):
+        contracts = num(row["sz"])
+        if ct_ccy == "BTC":
+            return contracts * ct_val
+        if ct_ccy in ("USDT", "USD"):
+            return contracts * ct_val / num(row["px"])
+        raise ValueError("unsupported OKX contract value currency")
+
+    return pack_venue("OKX BTC-USDT-SWAP", rows, "ts", "px", base_qty,
+                      lambda r: str(r.get("side", "")).lower())
+
+
+FETCHERS = [fetch_binance, fetch_bybit, fetch_okx, fetch_bitget]
+
+
+def collect():
+    venues, errors = [], []
+    for fetcher in FETCHERS:
+        try:
+            venue = fetcher()
+            venues.append(venue)
+            print(f"{venue['name']}: {len(venue['trades'])} trades "
+                  f"{venue['oldest']}..{venue['newest']}", flush=True)
+        except Exception as exc:
+            name = fetcher.__name__.replace("fetch_", "").upper()
+            errors.append(f"{name}: {type(exc).__name__}: {str(exc)[:130]}")
+            print(f"{name} unavailable: {exc}", flush=True)
+
+    if len(venues) < MIN_VENUES:
+        return {"ok": False,
+                "reason": f"فقط {len(venues)} صرافی از حداقل {MIN_VENUES} صرافی داده معتبر دادند.",
+                "venues": venues, "errors": errors}
+
+    # Use only the timestamp overlap covered by EVERY responding venue.
+    common_start = max(v["oldest"] for v in venues)
+    common_end = min(v["newest"] for v in venues)
+    common_seconds = max(0.0, (common_end - common_start) / 1000.0)
+    if common_seconds < MIN_COMMON_SECONDS:
+        return {"ok": False,
+                "reason": f"بازه مشترک داده‌ها فقط {common_seconds:.1f} ثانیه است؛ جهت بازار اعلام نشد.",
+                "venues": venues, "errors": errors, "common_seconds": common_seconds}
+
+    totals = {"buy": 0.0, "sell": 0.0}
+    per_venue = []
+    for venue in venues:
+        buy = sell = 0.0
+        count = 0
+        for trade in venue["trades"]:
+            if common_start <= trade["ts"] <= common_end:
+                count += 1
+                if trade["side"] == "buy":
+                    buy += trade["usd"]
+                else:
+                    sell += trade["usd"]
+        per_venue.append({"name": venue["name"], "buy": buy, "sell": sell, "trades": count})
+        totals["buy"] += buy
+        totals["sell"] += sell
+
+    total = totals["buy"] + totals["sell"]
+    if total <= 0:
+        return {"ok": False, "reason": "حجم معتبری در بازه مشترک ثبت نشد.",
+                "venues": venues, "errors": errors}
+    buy_pct = 100.0 * totals["buy"] / total
+    sell_pct = 100.0 * totals["sell"] / total
+    delta_pct = 100.0 * (totals["buy"] - totals["sell"]) / total
+    direction = "تقریباً متعادل" if abs(delta_pct) < 3.0 else (
+        "خرید تهاجمی بیشتر" if delta_pct > 0 else "فروش تهاجمی بیشتر")
+    return {"ok": True, "venues": venues, "per_venue": per_venue,
+            "start": common_start, "end": common_end, "common_seconds": common_seconds,
+            "buy": totals["buy"], "sell": totals["sell"], "buy_pct": buy_pct,
+            "sell_pct": sell_pct, "delta_pct": delta_pct, "direction": direction,
+            "errors": errors}
+
+
+def fmt_usd(value):
+    dollar = chr(36)
+    if value >= 1_000_000:
+        return f"{dollar}{value / 1_000_000:.2f}M"
+    if value >= 1_000:
+        return f"{dollar}{value / 1_000:.1f}K"
+    return f"{dollar}{value:.0f}"
+
+
+def build_report(result):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    lines = ["🌐 جریان خرید/فروش فیوچرز BTC در صرافی‌ها",
+             f"🕒 زمان بررسی: {now}",
+             "📌 فقط قراردادهای دائمی خطی؛ هیچ داده اسپاتی استفاده نشده است.", ""]
+    if not result["ok"]:
+        lines += ["⚪ نتیجه قطعی صادر نشد", result["reason"]]
+        active = [v["name"] for v in result.get("venues", [])]
+        lines.append("صرافی‌های پاسخ‌داده: " + (", ".join(active) if active else "هیچ‌کدام"))
+    else:
+        start = datetime.fromtimestamp(result["start"] / 1000, timezone.utc).strftime("%H:%M:%S")
+        end = datetime.fromtimestamp(result["end"] / 1000, timezone.utc).strftime("%H:%M:%S")
+        lines += [f"⏱ بازه مشترک واقعی: {start} تا {end} UTC ({result['common_seconds']:.0f} ثانیه)",
+                  f"🟢 خرید تهاجمی: {result['buy_pct']:.2f}% | {fmt_usd(result['buy'])}",
+                  f"🔴 فروش تهاجمی: {result['sell_pct']:.2f}% | {fmt_usd(result['sell'])}",
+                  f"⚖️ دلتا: {result['delta_pct']:+.2f}%",
+                  f"📊 جمع‌بندی: {result['direction']}", "", "تفکیک صرافی‌ها:"]
+        for venue in result["per_venue"]:
+            gross = venue["buy"] + venue["sell"]
+            share = 100 * venue["buy"] / gross if gross else 50.0
+            lines.append(f"• {venue['name']}: خرید {share:.1f}% | {venue['trades']} معامله")
+        lines += ["", "⚠️ این آمار سمت آغازگر معاملات را نشان می‌دهد؛ به‌تنهایی جهت قیمت یا ورود پول خالص را ثابت نمی‌کند."]
+    if result.get("errors"):
+        lines += ["", "صرافی‌های ناموفق/قطع‌شده:"]
+        lines.extend("• " + error for error in result["errors"][:4])
+    return "\n".join(lines)
+
+
+def send_telegram(message):
+    if not TOKEN or not CHAT_ID:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN یا TELEGRAM_CHAT_ID تنظیم نشده است")
+    response = SESSION.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+        json={"chat_id": CHAT_ID, "text": message, "disable_web_page_preview": True},
+        timeout=20)
+    response.raise_for_status()
+    if not response.json().get("ok"):
+        raise RuntimeError("Telegram sendMessage failed")
+
+
+def main():
+    result = collect()
+    report = build_report(result)
+    print(report, flush=True)
+    send_telegram(report)
+    print("Cross-exchange futures flow report sent.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
