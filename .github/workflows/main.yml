@@ -1,3 +1,4 @@
+# Verification trigger: run analyzer after the Ichimoku integration.
 name: BTC INTELLIGENCE V7 - 15m
 
 on:
