@@ -88,7 +88,10 @@ def get_microstructure(price):
     if isinstance(trades, list) and trades:
         buy_quote = 0.0
         sell_quote = 0.0
-        for trade in trades:
+        cutoff_ms = int(time.time() * 1000) - 5 * 60 * 1000
+        recent_trades = [trade for trade in trades
+                         if int(trade.get("T", 0)) >= cutoff_ms]
+        for trade in recent_trades:
             quote = float(trade["p"]) * float(trade["q"])
             if trade.get("m") is False:  # buyer was taker
                 buy_quote += quote
@@ -319,7 +322,18 @@ def analyze_traps(candles, context=None):
     if sweep_low:
         short_score = min(short_score, 1)
 
-    if long_score >= 3 and long_score - short_score >= 2:
+    # Do not issue an entry when executed trade flow and visible book pressure
+    # strongly disagree. A single book snapshot can be spoofed, so conflict means WAIT.
+    flow_conflict = (
+        trade_delta is not None and book_imbalance is not None
+        and ((trade_delta >= 0.15 and book_imbalance <= -0.18)
+             or (trade_delta <= -0.15 and book_imbalance >= 0.18))
+    )
+
+    if flow_conflict:
+        candidate = "WAIT"
+        reasons = ["جریان معاملات و دفتر سفارش خلاف هم هستند؛ احتمال تله یا جذب سفارش، ورود ممنوع"]
+    elif long_score >= 3 and long_score - short_score >= 2:
         candidate = "LONG"
         reasons = long_reasons[:3]
     elif short_score >= 3 and short_score - long_score >= 2:
@@ -357,6 +371,7 @@ def analyze_traps(candles, context=None):
         "trade_delta": context.get("trade_delta"),
         "open_interest": context.get("open_interest"),
         "funding": context.get("funding"),
+        "flow_conflict": flow_conflict,
     }
 
 
@@ -522,7 +537,8 @@ def make_report(price, analysis, final_signal, changed):
         f"⚖️ سهم خرید در کندل‌ها: {taker:.0f}٪",
         f"📈 دلتا معاملات اجراشده: {analysis['trade_delta']*100:+.1f}٪" if analysis.get("trade_delta") is not None else "📈 دلتا معاملات: داده در دسترس نیست",
         f"📚 عدم‌تعادل دفتر سفارش: {analysis['book_imbalance']*100:+.1f}٪" if analysis.get("book_imbalance") is not None else "📚 دفتر سفارش: داده در دسترس نیست",
-        f"📊 فاندینگ فیوچرز: {analysis['funding']*100:.4f}٪" if analysis.get("funding") is not None else "📊 فاندینگ: داده در دسترس نیست",
+        "⚠️ تضاد جریان معاملات و دفتر سفارش: ورود مسدود شد" if analysis.get("flow_conflict") else " ",
+        f"📊 فاندینگ فیوچرز: {analysis['funding']*100:.4f}٪" if analysis.get("funding") is not None else "📊 فاندینگ فیوچرز: از این سرور در دسترس نیست",
         f"📍 سقف بررسی‌شده: {analysis['prior_high']:,.2f}",
         f"📍 کف بررسی‌شده: {analysis['prior_low']:,.2f}",
     ]
