@@ -565,8 +565,10 @@ def make_report(price, analysis, final_signal, changed):
         f"🕒 {stamp}",
         f"💰 قیمت لحظه‌ای: {price:,.2f} تتر",
         "",
-        f"🎯 تصمیم: {signal_label(final_signal)}",
+        f"🎯 آخرین تصمیم تأییدشده: {signal_label(final_signal)}",
         f"🔎 دلیل: {reason}",
+        f"🧭 جهت خام کندل فعلی: {signal_label(analysis['candidate'])}",
+        f"📊 امتیازها: لانگ {analysis['long_score']} | شرت {analysis['short_score']}",
         f"🪤 وضعیت تله: {analysis['trap']}",
         "",
         f"📊 حجم نسبت به میانگین: {volume:.2f} برابر",
@@ -629,9 +631,21 @@ def main():
     state = load_state()
     manual = telegram_manual_request(state)
     previous = state.get("confirmed_signal", "WAIT")
+    is_new_closed_candle = analysis["candle_time"] > int(state.get("last_candle", 0))
     final_signal, changed = confirm_signal(
         state, analysis["candidate"], analysis["candle_time"]
     )
+
+    if not is_new_closed_candle:
+        analysis["reasons"] = [
+            "کندل ۱۵ دقیقه‌ای جدیدی بسته نشده؛ تصمیم تأییدشده قبلی حفظ شده و این گزارش سیگنال ورود تازه نیست"
+        ]
+        analysis["trap"] = "در انتظار بسته‌شدن کندل ۱۵ دقیقه‌ای جدید"
+
+    elif final_signal == "WAIT" and analysis["candidate"] in ("LONG", "SHORT"):
+        analysis["reasons"] = [
+            "جهت جدید هنوز تأیید نشده؛ برای جلوگیری از تغییر عجولانه سیگنال صبر کن"
+        ]
 
     now = int(time.time())
     due = now - int(state.get("last_sent_time", 0)) >= REPORT_INTERVAL_SECONDS
