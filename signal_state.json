@@ -3,13 +3,13 @@
   "previous_direction": "LONG",
   "pending_signal": "WAIT",
   "pending_count": 0,
-  "last_candle": 1798191000000,
+  "last_candle": 1798191900000,
   "last_sent_signal": "WAIT",
-  "last_sent_time": 1798191923,
+  "last_sent_time": 1798193037,
   "telegram_update_offset": 647206530,
   "strategy_version": "V7_15M",
   "last_intrabar_alert": "NONE",
-  "last_prediction_candle": 1798191000000,
+  "last_prediction_candle": 1798191900000,
   "prediction_history": [
     {
       "candle_time": 1798155000000,
@@ -162,6 +162,13 @@
       "candle_time": 1798191000000,
       "target_time": 1798194600000,
       "entry_price": 50247.0,
+      "signal": "WAIT",
+      "evaluated": false
+    },
+    {
+      "candle_time": 1798191900000,
+      "target_time": 1798195500000,
+      "entry_price": 50374.99,
       "signal": "WAIT",
       "evaluated": false
     }
