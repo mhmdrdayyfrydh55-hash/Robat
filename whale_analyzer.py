@@ -93,19 +93,19 @@ def get_market():
     return candles, price
 
 
-def analyze_ichimoku():
+def analyze_ichimoku(live_price):
     tf15 = ichimoku("15m", "۱۵ دقیقه")
     tf1h = ichimoku("1h", "۱ ساعت")
     tf4h = ichimoku("4h", "۴ ساعت")
     # Only Ichimoku conditions are used. Higher timeframes must agree.
-    if tf15["status"] == "BULL" and tf1h["status"] == "BULL" and tf4h["status"] == "BULL":
-        signal, reason = "LONG", "قیمت بالای ابر و تنکان بالای کیجون؛ تأیید ۱ و ۴ ساعته"
-    elif tf15["status"] == "BEAR" and tf1h["status"] == "BEAR" and tf4h["status"] == "BEAR":
-        signal, reason = "SHORT", "قیمت زیر ابر و تنکان زیر کیجون؛ تأیید ۱ و ۴ ساعته"
+    if live_price > tf15["cloud_top"] and tf15["tenkan"] > tf15["kijun"] and tf1h["status"] == "BULL" and tf4h["status"] == "BULL":
+        signal, reason = "LONG", "قیمت لحظه‌ای بالای ابر و تنکان بالای کیجون؛ تأیید ۱ و ۴ ساعته"
+    elif live_price < tf15["cloud_bottom"] and tf15["tenkan"] < tf15["kijun"] and tf1h["status"] == "BEAR" and tf4h["status"] == "BEAR":
+        signal, reason = "SHORT", "قیمت لحظه‌ای زیر ابر و تنکان زیر کیجون؛ تأیید ۱ و ۴ ساعته"
     else:
         signal, reason = "WAIT", "شرایط ایچیموکو در تایم‌فریم‌های ۱۵ دقیقه، ۱ و ۴ ساعت هم‌جهت نیست"
     return {
-        "candidate": signal, "reason": reason, "candle_time": tf15["candle_time"],
+        "candidate": signal, "reason": reason, "candle_time": tf15["candle_time"], "live_price": live_price,
         "timeframes": [tf15, tf1h, tf4h]
     }
 
@@ -258,7 +258,7 @@ def telegram_send(message):
 def main():
     log("Starting BTC ICHIMOKU ONLY V1 — 15m signal, 1h/4h confirmation")
     candles, price = get_market()
-    analysis = analyze_ichimoku()
+    analysis = analyze_ichimoku(price)
     state = load_state()
     manual = telegram_manual_request(state)
     candle_time = analysis["candle_time"]
