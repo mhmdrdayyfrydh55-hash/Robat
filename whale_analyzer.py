@@ -975,7 +975,7 @@ def manage_paper_position(state, candles, analysis, final_signal, changed, enabl
             warning = adverse >= 0.65 * risk or (analysis.get("raw_candidate") in ("LONG", "SHORT") and analysis.get("raw_candidate") != side)
             event = {"kind": "WARNING" if warning else "HOLD", "side": side, "entry": pos["entry"],
                      "stop": stop, "target": target}
-    if (not pos or pos.get("status") != "OPEN") and changed and final_signal in ("LONG", "SHORT"):
+    if (not pos or pos.get("status") != "OPEN") and (not event or event.get("kind") != "CLOSE") and changed and final_signal in ("LONG", "SHORT"):
         tr = []
         for j in range(-14, 0):
             c, p = candles[j], candles[j - 1]
