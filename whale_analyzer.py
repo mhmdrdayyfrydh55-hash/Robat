@@ -272,7 +272,7 @@ def make_report(price, analysis, position_event):
                 f"ورود: {position_event['entry']:,.2f} دلار"
             )
     else:
-        lines.append("📍 معامله فرضی بازی ثبت نشده است.")
+        lines.append("📍 معامله فرضی باز ثبت نشده است.")
     lines.append("ℹ️ ورود و خروج این ربات شبیه‌سازی‌شده است؛ از معاملات واقعی صرافی خبر ندارد.")
     return "\n".join(lines)
 
