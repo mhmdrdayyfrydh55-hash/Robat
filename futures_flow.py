@@ -398,10 +398,16 @@ def main():
     result = collect()
     result["ichimoku"] = get_ichimoku_multi()
     save_detailed_log(result)
-    report = build_report(result)
-    print("Telegram signal: " + report, flush=True)
-    send_telegram(report)
-    print("Cross-exchange futures flow report sent.", flush=True)
+    signal = build_report(result)
+    print("Raw Telegram signal: " + signal, flush=True)
+    from position_manager import manage_position
+    report = manage_position(signal)
+    if report:
+        print("Position manager report: " + report.replace("\n", " | "), flush=True)
+        send_telegram(report)
+        print("Position report sent.", flush=True)
+    else:
+        print("Position open; no new entry/exit alert this cycle.", flush=True)
 
 
 if __name__ == "__main__":
