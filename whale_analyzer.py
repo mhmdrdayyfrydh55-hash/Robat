@@ -861,12 +861,10 @@ def telegram_manual_request(state):
             chat = message.get("chat") or {}
             txt = (message.get("text") or "").strip()
             command = txt.split()[0].split("@")[0].lower() if txt else ""
-            button_text = txt.replace("🚀", "").strip()
             if str(chat.get("id", "")) == str(CHAT_ID) and (
-                command in ("/analyze", "/analysis") or button_text == "اجرای تحلیل"
+                command in ("/analyze", "/analysis") or txt == "اجرای تحلیل 🚀"
             ):
                 requested = True
-        log(f"Telegram manual request detected: {requested}")
         return requested
     except requests.RequestException as exc:
         if getattr(exc, "response", None) is not None and exc.response.status_code == 409:
@@ -1043,14 +1041,11 @@ def main():
     alert_changed = alert_key != state.get("last_intrabar_alert", "NONE")
     # Keep scheduled Telegram reports on the 15-minute cadence; pressure changes
     # are included in the next report instead of causing extra messages.
-    # Send a scheduled monitoring report every 15 minutes.
-    # Telegram button polling is not a reliable trigger in GitHub Actions;
-    # scheduled delivery does not depend on a manual update being detected.
-    should_send = due
+    should_send = manual or changed or due
 
-    # Report only the safety-gated final decision. Never label an unvalidated
-    # research candidate as an actionable LONG/SHORT signal.
-    display_signal = final_signal
+    # Show the raw research direction, while the separate live-entry safety
+    # lock remains disabled and no exchange orders are submitted.
+    display_signal = analysis.get("raw_candidate", "WAIT")
     report = make_report(price, analysis, display_signal,
                          changed or previous != final_signal, intrabar)
     log("\n" + report + "\n")
