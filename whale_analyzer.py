@@ -971,10 +971,7 @@ def manage_paper_position(state, candles, analysis, final_signal, changed, enabl
                      "pnl_pct": round(pnl_pct, 3), "reason": exit_reason}
         else:
             close_price = float(last["close"])
-            adverse = (float(pos["entry"]) - close_price) if side == "LONG" else (close_price - float(pos["entry"]))
-            risk = abs(float(pos["entry"]) - stop)
-            warning = adverse >= 0.65 * risk or (analysis.get("raw_candidate") in ("LONG", "SHORT") and analysis.get("raw_candidate") != side)
-            event = {"kind": "WARNING" if warning else "HOLD", "side": side, "entry": pos["entry"],
+            event = {"kind": "HOLD", "side": side, "entry": pos["entry"],
                      "stop": stop, "target": target}
     if (not pos or pos.get("status") != "OPEN") and (not event or event.get("kind") != "CLOSE") and changed and final_signal in ("LONG", "SHORT"):
         tr = []
@@ -1004,8 +1001,6 @@ def position_report_line(event):
     if event["kind"] == "CLOSE":
         result = "سود" if event["pnl_pct"] > 0 else "زیان" if event["pnl_pct"] < 0 else "سر‌به‌سر"
         return f"🔴 سیگنال خروج: معامله {side_label} را ببند | {event['reason']} | نتیجه فرضی {result}: {event['pnl_pct']:+.2f}%"
-    if event["kind"] == "WARNING":
-        return f"🟡 هشدار معامله {side_label} | ورود {event['entry']:,.2f} | حدضرر {event['stop']:,.2f} | هدف {event['target']:,.2f}"
     return f"🟢 معامله {side_label} را نگه‌دار | ورود {event['entry']:,.2f} | حدضرر {event['stop']:,.2f} | هدف {event['target']:,.2f}"
 
 def signal_label(signal):
@@ -1152,7 +1147,7 @@ def main():
     # Keep scheduled Telegram reports on the 15-minute cadence; pressure changes
     # are included in the next report instead of causing extra messages.
     should_send = (manual or changed or due or
-                   (position_event is not None and position_event.get("kind") in ("OPEN", "WARNING", "CLOSE")) or
+                   (position_event is not None and position_event.get("kind") in ("OPEN", "CLOSE")) or
                    os.getenv("GITHUB_EVENT_NAME", "").lower() in ("push", "workflow_dispatch"))
 
     # Never label a raw research candidate as the final actionable signal.
