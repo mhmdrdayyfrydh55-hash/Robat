@@ -5,10 +5,10 @@
   "pending_count": 0,
   "last_candle": 1798195500000,
   "last_sent_signal": "WAIT",
-  "last_sent_time": 1798196806,
+  "last_sent_time": 1798196846,
   "telegram_update_offset": 647206530,
   "strategy_version": "V7_15M",
-  "last_intrabar_alert": "DOWN_EARLY",
+  "last_intrabar_alert": "NONE",
   "last_prediction_candle": 1798195500000,
   "prediction_history": [
     {
