@@ -4,8 +4,8 @@ import base64
 from datetime import datetime, timezone
 import requests
 
-# BTC ICHIMOKU COMBINED V2
-# Run every 5 minutes. Signal trend uses only closed 15m/1h/4h candles.
+# BTC ICHIMOKU 15M ONLY
+# Run every 5 minutes. All signal and exit decisions use closed 15m candles only.
 # Live price and open-position exits are checked every run.
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -79,38 +79,26 @@ def get_market():
 
 def analyze_ichimoku(live_price):
     tf15 = ichimoku("15m", "۱۵ دقیقه")
-    tf1h = ichimoku("1h", "۱ ساعت")
-    tf4h = ichimoku("4h", "۴ ساعت")
     if (live_price > tf15["cloud_top"] and
-            tf15["tenkan"] > tf15["kijun"] and
-            tf1h["status"] == "BULL" and tf4h["status"] == "BULL"):
+            tf15["tenkan"] > tf15["kijun"]):
         signal = "LONG"
-        reason = "قیمت بالای ابر ۱۵ دقیقه و تأیید روند ۱ و ۴ ساعت"
+        reason = "قیمت بالای ابر ۱۵ دقیقه است و جهت روند صعودی است"
     elif (live_price < tf15["cloud_bottom"] and
-            tf15["tenkan"] < tf15["kijun"] and
-            tf1h["status"] == "BEAR" and tf4h["status"] == "BEAR"):
+            tf15["tenkan"] < tf15["kijun"]):
         signal = "SHORT"
-        reason = "قیمت زیر ابر ۱۵ دقیقه و تأیید روند ۱ و ۴ ساعت"
+        reason = "قیمت زیر ابر ۱۵ دقیقه است و جهت روند نزولی است"
     else:
         signal = "WAIT"
-        missing = []
         if tf15["status"] == "NEUTRAL":
-            missing.append("روند ۱۵ دقیقه خنثی است")
-        elif tf15["status"] == "BULL" and live_price <= tf15["cloud_top"]:
-            missing.append("قیمت هنوز بالای ابر ۱۵ دقیقه نیست")
-        elif tf15["status"] == "BEAR" and live_price >= tf15["cloud_bottom"]:
-            missing.append("قیمت هنوز زیر ابر ۱۵ دقیقه نیست")
-        if tf1h["status"] != tf4h["status"]:
-            missing.append("روند ۱ و ۴ ساعت هم‌جهت نیست")
-        elif tf1h["status"] == "NEUTRAL":
-            missing.append("تأیید ۱ و ۴ ساعت خنثی است")
-        elif tf1h["status"] != tf15["status"]:
-            missing.append("روند ۱۵ دقیقه با تأیید تایم‌های بالاتر یکسان نیست")
-        reason = "؛ ".join(missing) if missing else "شرایط ورود کامل نشده است"
+            reason = "روند ۱۵ دقیقه خنثی است؛ قیمت یا جهت خطوط هنوز شرایط خرید یا فروش را کامل نکرده"
+        elif tf15["status"] == "BULL":
+            reason = "روند ۱۵ دقیقه صعودی است، اما قیمت زنده هنوز شرط ورود خرید را کامل نکرده"
+        else:
+            reason = "روند ۱۵ دقیقه نزولی است، اما قیمت زنده هنوز شرط ورود فروش را کامل نکرده"
     return {
         "candidate": signal, "reason": reason,
         "candle_time": tf15["candle_time"],
-        "timeframes": [tf15, tf1h, tf4h]
+        "timeframes": [tf15]
     }
 
 
@@ -175,7 +163,7 @@ def save_state(state):
 
 def manage_position(state, analysis, price, new_candle):
     signal = analysis["candidate"]
-    tf15, tf1h, tf4h = analysis["timeframes"]
+    tf15 = analysis["timeframes"][0]
     pos = state.get("paper_position")
 
     # Existing simulated position: check the exit conditions on every 5m run.
@@ -187,16 +175,12 @@ def manage_position(state, analysis, price, new_candle):
                 reasons.append("قیمت زنده زیر سطح مبنای خروج ۱۵ دقیقه")
             if tf15["tenkan"] < tf15["kijun"]:
                 reasons.append("جهت روند ۱۵ دقیقه نزولی شده")
-            if tf1h["status"] != "BULL" or tf4h["status"] != "BULL":
-                reasons.append("تأیید صعودی ۱ یا ۴ ساعت از بین رفته")
         else:
             reasons = []
             if price > tf15["kijun"]:
                 reasons.append("قیمت زنده بالای سطح مبنای خروج ۱۵ دقیقه")
             if tf15["tenkan"] > tf15["kijun"]:
                 reasons.append("جهت روند ۱۵ دقیقه صعودی شده")
-            if tf1h["status"] != "BEAR" or tf4h["status"] != "BEAR":
-                reasons.append("تأیید نزولی ۱ یا ۴ ساعت از بین رفته")
         if reasons:
             pnl = ((price / pos["entry"]) - 1.0) * 100.0
             if side == "SHORT":
@@ -293,7 +277,7 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting combined BTC Ichimoku analyzer — every 5 minutes")
+    log("Starting BTC 15m-only Ichimoku analyzer — every 5 minutes")
     price = get_market()
     analysis = analyze_ichimoku(price)
     state = load_state()
