@@ -4,7 +4,7 @@ name: BTC INTELLIGENCE V7 - 15m
 on:
   workflow_dispatch:
   schedule:
-    - cron: "7,22,37,52 * * * *"
+    - cron: "*/5 * * * *"
 
 permissions:
   contents: write
