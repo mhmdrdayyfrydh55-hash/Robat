@@ -1,4 +1,4 @@
-name: BTC ICHIMOKU BUY AND SELL
+name: BTC ICHIMOKU COMBINED
 
 on:
   workflow_dispatch:
@@ -10,24 +10,22 @@ on:
     - cron: "*/5 * * * *"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: btc-ichimoku-buy-sell
+  group: btc-ichimoku-combined
   cancel-in-progress: false
 
 jobs:
   analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [BUY, SELL]
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      ICHIMOKU_MODE: ${{ matrix.mode }}
+      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_REF_NAME: ${{ github.ref_name }}
 
     steps:
       - name: Checkout repository
@@ -38,5 +36,5 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: pip install requests==2.32.5
-      - name: Run dedicated Ichimoku ${{ matrix.mode }} analyzer
+      - name: Run combined Ichimoku analyzer
         run: python whale_analyzer.py
