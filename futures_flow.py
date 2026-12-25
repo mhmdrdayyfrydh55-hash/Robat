@@ -260,6 +260,84 @@ def collect():
             "errors": errors, "skipped": skipped}
 
 
+
+def ichimoku_midpoint(highs, lows, period):
+    if len(highs) < period or len(lows) < period:
+        return None
+    return (max(highs[-period:]) + min(lows[-period:])) / 2.0
+
+
+def fetch_ichimoku_timeframe(interval, label):
+    """Ichimoku from Binance spot candles; only fully closed candles are used."""
+    raw = get_json("https://data-api.binance.vision/api/v3/klines",
+                   {"symbol": SYMBOL, "interval": interval, "limit": 140})
+    if not isinstance(raw, list) or len(raw) < 80:
+        raise RuntimeError(f"کندل کافی برای ایچیموکو {label} نیست")
+    rows = raw[:-1]
+    highs = [num(row[2]) for row in rows]
+    lows = [num(row[3]) for row in rows]
+    closes = [num(row[4]) for row in rows]
+    tenkan = ichimoku_midpoint(highs, lows, 9)
+    kijun = ichimoku_midpoint(highs, lows, 26)
+    idx = len(rows) - 1 - 26
+    if idx < 51:
+        raise RuntimeError(f"تاریخچه هم‌تراز ابر ایچیموکو {label} کافی نیست")
+    past_tenkan = ichimoku_midpoint(highs[:idx + 1], lows[:idx + 1], 9)
+    past_kijun = ichimoku_midpoint(highs[:idx + 1], lows[:idx + 1], 26)
+    cloud_a = (past_tenkan + past_kijun) / 2.0
+    cloud_b = ichimoku_midpoint(highs[:idx + 1], lows[:idx + 1], 52)
+    price = closes[-1]
+    cloud_top, cloud_bottom = max(cloud_a, cloud_b), min(cloud_a, cloud_b)
+    if price > cloud_top and tenkan > kijun:
+        status = "bullish"
+    elif price < cloud_bottom and tenkan < kijun:
+        status = "bearish"
+    else:
+        status = "neutral"
+    return {
+        "timeframe": label, "status": status, "price": price,
+        "tenkan": tenkan, "kijun": kijun,
+        "cloud_top": cloud_top, "cloud_bottom": cloud_bottom,
+        "candle_time": int(rows[-1][0]),
+    }
+
+
+def get_ichimoku_multi():
+    results = {}
+    for interval, label in (("5m", "5m"), ("15m", "15m"),
+                            ("1h", "1h"), ("4h", "4h")):
+        try:
+            results[label] = fetch_ichimoku_timeframe(interval, label)
+            print(f"ICHIMOKU {label}: {results[label]['status']}", flush=True)
+        except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError, IndexError) as exc:
+            results[label] = {"timeframe": label, "status": "unavailable",
+                              "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+            print(f"ICHIMOKU {label} unavailable: {exc}", flush=True)
+    return results
+
+
+def ichimoku_allows(flow_signal, ichimoku):
+    """5m and 15m must confirm; 1h/4h may be neutral but cannot oppose.
+    Missing timeframe data fails closed to WAIT.
+    """
+    required = ("5m", "15m", "1h", "4h")
+    if not isinstance(ichimoku, dict) or any(
+        ichimoku.get(tf, {}).get("status") not in ("bullish", "bearish", "neutral")
+        for tf in required
+    ):
+        return "⚪ صبر کن"
+    five = ichimoku["5m"]["status"]
+    fifteen = ichimoku["15m"]["status"]
+    one_hour = ichimoku["1h"]["status"]
+    four_hour = ichimoku["4h"]["status"]
+    if flow_signal == "🟢 بخر":
+        if five == "bullish" and fifteen == "bullish" and one_hour != "bearish" and four_hour != "bearish":
+            return "🟢 بخر"
+    elif flow_signal == "🔴 بفروش":
+        if five == "bearish" and fifteen == "bearish" and one_hour != "bullish" and four_hour != "bullish":
+            return "🔴 بفروش"
+    return "⚪ صبر کن"
+
 def fmt_usd(value):
     dollar = chr(36)
     if value >= 1_000_000:
@@ -270,15 +348,17 @@ def fmt_usd(value):
 
 
 def signal_from_flow(result):
-    # Require the existing cross-exchange consensus thresholds.
+    # Flow alone is insufficient: closed-candle Ichimoku must confirm it.
     if not result.get("ok"):
         return "⚪ صبر کن"
     direction = result.get("direction", "")
     if direction in ("🟢 خرید سنگین", "🟢 برتری محسوس خریداران"):
-        return "🟢 بخر"
-    if direction in ("🔴 فروش سنگین", "🔴 برتری محسوس فروشندگان"):
-        return "🔴 بفروش"
-    return "⚪ صبر کن"
+        flow_signal = "🟢 بخر"
+    elif direction in ("🔴 فروش سنگین", "🔴 برتری محسوس فروشندگان"):
+        flow_signal = "🔴 بفروش"
+    else:
+        flow_signal = "⚪ صبر کن"
+    return ichimoku_allows(flow_signal, result.get("ichimoku"))
 
 
 def build_report(result):
@@ -316,6 +396,7 @@ def send_telegram(message):
 
 def main():
     result = collect()
+    result["ichimoku"] = get_ichimoku_multi()
     save_detailed_log(result)
     report = build_report(result)
     print("Telegram signal: " + report, flush=True)
