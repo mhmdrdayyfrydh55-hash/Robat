@@ -3,11 +3,11 @@
   "side": "LONG",
   "entry": 49728.82,
   "entry_time": "2026-12-25T05:38:32.452810+00:00",
-  "best_price": 49847.78,
+  "best_price": 50004.27,
   "atr_at_entry": 116.6364285714283,
-  "stop": 49638.99,
+  "stop": 49858.922857142854,
   "trailing_active": true,
-  "last_update": "2026-12-25T08:30:00.997563+00:00",
+  "last_update": "2026-12-25T09:13:31.629231+00:00",
   "source": "Binance spot ticker proxy; signal from cross-exchange futures flow + Ichimoku",
-  "last_price": 49847.78
+  "last_price": 50004.27
 }
