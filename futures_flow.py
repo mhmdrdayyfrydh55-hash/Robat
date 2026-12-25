@@ -347,23 +347,50 @@ def fmt_usd(value):
     return f"{dollar}{value:.0f}"
 
 
-def signal_from_flow(result):
-    # Flow alone is insufficient: closed-candle Ichimoku must confirm it.
+def flow_signal_from_result(result):
+    """Standalone futures-flow vote, before Ichimoku confirmation."""
     if not result.get("ok"):
         return "⚪ صبر کن"
     direction = result.get("direction", "")
     if direction in ("🟢 خرید سنگین", "🟢 برتری محسوس خریداران"):
-        flow_signal = "🟢 بخر"
-    elif direction in ("🔴 فروش سنگین", "🔴 برتری محسوس فروشندگان"):
-        flow_signal = "🔴 بفروش"
-    else:
-        flow_signal = "⚪ صبر کن"
-    return ichimoku_allows(flow_signal, result.get("ichimoku"))
+        return "🟢 بخر"
+    if direction in ("🔴 فروش سنگین", "🔴 برتری محسوس فروشندگان"):
+        return "🔴 بفروش"
+    return "⚪ صبر کن"
+
+
+def ichimoku_signal(ichimoku):
+    """Standalone Ichimoku vote using 5m/15m confirmation and 1h/4h veto."""
+    required = ("5m", "15m", "1h", "4h")
+    if not isinstance(ichimoku, dict) or any(
+        ichimoku.get(tf, {}).get("status") not in ("bullish", "bearish", "neutral")
+        for tf in required
+    ):
+        return "⚪ صبر کن"
+    five, fifteen = ichimoku["5m"]["status"], ichimoku["15m"]["status"]
+    one_hour, four_hour = ichimoku["1h"]["status"], ichimoku["4h"]["status"]
+    if five == "bullish" and fifteen == "bullish" and one_hour != "bearish" and four_hour != "bearish":
+        return "🟢 بخر"
+    if five == "bearish" and fifteen == "bearish" and one_hour != "bullish" and four_hour != "bullish":
+        return "🔴 بفروش"
+    return "⚪ صبر کن"
+
+
+def signal_from_flow(result):
+    flow_vote = flow_signal_from_result(result)
+    return ichimoku_allows(flow_vote, result.get("ichimoku"))
 
 
 def build_report(result):
-    # Telegram message must contain exactly one of the three requested choices.
-    return signal_from_flow(result)
+    flow_vote = flow_signal_from_result(result)
+    ichi_vote = ichimoku_signal(result.get("ichimoku"))
+    final_vote = ichimoku_allows(flow_vote, result.get("ichimoku"))
+    return (
+        "🌐 جریان خرید/فروش فیوچرز: " + flow_vote + "\n"
+        "☁️ ایچیموکو (۵دقیقه، ۱۵دقیقه، ۱ساعت، ۴ساعت): " + ichi_vote + "\n"
+        "━━━━━━━━━━━━━━\n"
+        "🎯 سیگنال نهایی: " + final_vote
+    )
 
 
 def save_detailed_log(result):
@@ -398,16 +425,16 @@ def main():
     result = collect()
     result["ichimoku"] = get_ichimoku_multi()
     save_detailed_log(result)
-    signal = build_report(result)
-    print("Raw Telegram signal: " + signal, flush=True)
+    report = build_report(result)
+    signal = signal_from_flow(result)
+    print("Final signal: " + signal, flush=True)
     from position_manager import manage_position
-    report = manage_position(signal)
-    if report:
-        print("Position manager report: " + report.replace("\n", " | "), flush=True)
-        send_telegram(report)
-        print("Position report sent.", flush=True)
-    else:
-        print("Position open; no new entry/exit alert this cycle.", flush=True)
+    position_report = manage_position(signal)
+    if position_report:
+        report += "\n\n" + position_report
+        print("Position manager report: " + position_report.replace("\n", " | "), flush=True)
+    send_telegram(report)
+    print("Full signal breakdown sent to Telegram.", flush=True)
 
 
 if __name__ == "__main__":
