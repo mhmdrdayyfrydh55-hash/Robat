@@ -19,17 +19,18 @@ def get_json(url, params=None):
 
 
 def analyze_market():
-    # Use only 15-minute OHLC candles; exclude the still-forming candle.
+    # Analyze only CLOSED 15-minute candles. Never use the live, forming candle
+    # to decide direction, so a one-minute price wiggle cannot reverse the signal.
     candles = get_json(
         f"{BASE}/api/v3/klines",
         {"symbol": SYMBOL, "interval": "15m", "limit": 13}
     )
-    if not isinstance(candles, list) or len(candles) < 10:
+    if not isinstance(candles, list) or len(candles) < 13:
         raise RuntimeError("کندل ۱۵ دقیقه کافی دریافت نشد")
 
     closed = candles[:-1]
     recent = closed[-6:]
-    previous = closed[-12:-6] if len(closed) >= 12 else closed[:-6]
+    previous = closed[-12:-6]
 
     def values(rows, index):
         return [float(row[index]) for row in rows]
@@ -46,7 +47,6 @@ def analyze_market():
         f"{BASE}/api/v3/ticker/price", {"symbol": SYMBOL}
     )["price"])
 
-    # Pure price action: candle bodies, swing structure and live price.
     bullish_bodies = sum(c > o for o, c in zip(recent_open, recent_close))
     bearish_bodies = sum(c < o for o, c in zip(recent_open, recent_close))
 
@@ -61,16 +61,29 @@ def analyze_market():
 
     recent_average = sum(recent_close) / len(recent_close)
     previous_average = sum(previous_close) / len(previous_close)
+
+    # A direction requires a strong overall score AND two consecutive
+    # completed candles in that direction AND matching market structure.
+    last_two_bullish = all(
+        c > o for o, c in zip(recent_open[-2:], recent_close[-2:])
+    )
+    last_two_bearish = all(
+        c < o for o, c in zip(recent_open[-2:], recent_close[-2:])
+    )
+
     score = 0
-
     score += 2 if higher_structure else -2 if lower_structure else 0
-    score += 1 if bullish_bodies > bearish_bodies else -1 if bearish_bodies > bullish_bodies else 0
+    score += 1 if bullish_bodies >= 4 else -1 if bearish_bodies >= 4 else 0
     score += 1 if recent_average > previous_average else -1 if recent_average < previous_average else 0
-    score += 1 if live > recent_close[-1] else -1 if live < recent_close[-1] else 0
 
-    direction = "🟢 احتمال صعود" if score >= 0 else "🔴 احتمال نزول"
+    if score >= 3 and higher_structure and last_two_bullish:
+        direction = "🟢 احتمال صعود"
+    elif score <= -3 and lower_structure and last_two_bearish:
+        direction = "🔴 احتمال نزول"
+    else:
+        direction = "⚪ صبر کن؛ جهت هنوز تأیید نشده"
+
     return live, direction
-
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_ID:
