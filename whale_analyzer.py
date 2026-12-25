@@ -861,10 +861,12 @@ def telegram_manual_request(state):
             chat = message.get("chat") or {}
             txt = (message.get("text") or "").strip()
             command = txt.split()[0].split("@")[0].lower() if txt else ""
+            button_text = txt.replace("🚀", "").strip()
             if str(chat.get("id", "")) == str(CHAT_ID) and (
-                command in ("/analyze", "/analysis") or txt == "اجرای تحلیل 🚀"
+                command in ("/analyze", "/analysis") or button_text == "اجرای تحلیل"
             ):
                 requested = True
+        log(f"Telegram manual request detected: {requested}")
         return requested
     except requests.RequestException as exc:
         if getattr(exc, "response", None) is not None and exc.response.status_code == 409:
