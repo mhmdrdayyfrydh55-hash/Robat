@@ -1,9 +1,9 @@
 {
   "strategy_version": "ICHIMOKU_ONLY_V1",
   "last_candle": 1798203600000,
-  "last_sent_time": 1798204694,
+  "last_sent_time": 1798205065,
   "last_sent_signal": "WAIT",
-  "telegram_update_offset": 0,
+  "telegram_update_offset": 647206531,
   "paper_position": {
     "status": "OPEN",
     "side": "LONG",
