@@ -68,6 +68,7 @@ def ichimoku(interval, label):
         "interval": label, "status": status, "status_fa": label_status,
         "price": candle_close, "tenkan": tenkan, "kijun": kijun,
         "cloud_top": top, "cloud_bottom": bottom,
+        "recent_high": max(highs[-3:]), "recent_low": min(lows[-3:]),
         "candle_time": int(rows[-1][0])
     }
 
@@ -79,22 +80,25 @@ def get_market():
 
 def analyze_ichimoku(live_price):
     tf15 = ichimoku("15m", "۱۵ دقیقه")
-    if (live_price > tf15["cloud_top"] and
-            tf15["tenkan"] > tf15["kijun"]):
+    # Price-action breakout: compare live price with the high/low of the
+    # last three CLOSED 15m candles. This is evaluated on every 5m run.
+    if live_price > tf15["recent_high"] and live_price > tf15["kijun"]:
         signal = "LONG"
-        reason = "قیمت بالای ابر ۱۵ دقیقه است و جهت روند صعودی است"
-    elif (live_price < tf15["cloud_bottom"] and
-            tf15["tenkan"] < tf15["kijun"]):
+        reason = f"شکست سقف سه کندل بسته‌شده ۱۵ دقیقه با تأیید قیمت بالای کیجون ({tf15['recent_high']:,.2f})"
+    elif live_price < tf15["recent_low"] and live_price < tf15["kijun"]:
         signal = "SHORT"
-        reason = "قیمت زیر ابر ۱۵ دقیقه است و جهت روند نزولی است"
+        reason = f"شکست کف سه کندل بسته‌شده ۱۵ دقیقه با تأیید قیمت زیر کیجون ({tf15['recent_low']:,.2f})"
+    elif (live_price > tf15["cloud_top"] and
+          tf15["tenkan"] > tf15["kijun"]):
+        signal = "LONG"
+        reason = "قیمت بالای ابر ۱۵ دقیقه است و تنکان بالای کیجون قرار دارد"
+    elif (live_price < tf15["cloud_bottom"] and
+          tf15["tenkan"] < tf15["kijun"]):
+        signal = "SHORT"
+        reason = "قیمت زیر ابر ۱۵ دقیقه است و تنکان زیر کیجون قرار دارد"
     else:
         signal = "WAIT"
-        if tf15["status"] == "NEUTRAL":
-            reason = "روند ۱۵ دقیقه خنثی است؛ قیمت یا جهت خطوط هنوز شرایط خرید یا فروش را کامل نکرده"
-        elif tf15["status"] == "BULL":
-            reason = "روند ۱۵ دقیقه صعودی است، اما قیمت زنده هنوز شرط ورود خرید را کامل نکرده"
-        else:
-            reason = "روند ۱۵ دقیقه نزولی است، اما قیمت زنده هنوز شرط ورود فروش را کامل نکرده"
+        reason = "هنوز شکست معتبر سقف یا کف سه کندل اخیر یا تأیید ایچیموکو دیده نشده"
     return {
         "candidate": signal, "reason": reason,
         "candle_time": tf15["candle_time"],
@@ -104,7 +108,7 @@ def analyze_ichimoku(live_price):
 
 def default_state():
     return {
-        "strategy_version": "ICHIMOKU_COMBINED_V2",
+        "strategy_version": "ICHIMOKU_PRICE_ACTION_V3",
         "last_candle": 0,
         "paper_position": None
     }
@@ -134,7 +138,7 @@ def load_state():
     response.raise_for_status()
     payload = response.json()
     state = json.loads(base64.b64decode(payload["content"]).decode("utf-8"))
-    if state.get("strategy_version") != "ICHIMOKU_COMBINED_V2":
+    if state.get("strategy_version") != "ICHIMOKU_PRICE_ACTION_V3":
         state = default_state()
     state["_sha"] = payload.get("sha")
     return state
@@ -198,9 +202,7 @@ def manage_position(state, analysis, price, new_candle):
             }
         return {"kind": "HOLD", "side": side, "entry": pos["entry"]}
 
-    # New simulated entries are considered only once per newly closed 15m candle.
-    if not new_candle:
-        return None
+    # Evaluate a fresh entry on every 5m run using live price and closed 15m levels.
     if signal in ("LONG", "SHORT"):
         state["paper_position"] = {
             "status": "OPEN", "side": signal, "entry": round(price, 2),
