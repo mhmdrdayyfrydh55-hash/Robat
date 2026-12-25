@@ -7,7 +7,7 @@ on:
       - "whale_analyzer.py"
       - ".github/workflows/main.yml"
   schedule:
-    - cron: "0,16,32,48 * * * *"
+    - cron: "1,16,31,46 * * * *"
 
 permissions:
   contents: write
