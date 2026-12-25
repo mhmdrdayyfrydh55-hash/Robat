@@ -1,304 +1,102 @@
 import os
-import json
-import base64
-from datetime import datetime, timezone
 import requests
-
-# BTC ICHIMOKU 15M ONLY
-# Run every 5 minutes. All signal and exit decisions use closed 15m candles only.
-# Live price and open-position exits are checked every run.
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
-GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "").strip()
-GITHUB_REF_NAME = os.getenv("GITHUB_REF_NAME", "main").strip()
+
 SYMBOL = "BTCUSDT"
 BASE = "https://data-api.binance.vision"
-STATE_PATH = "signal_state.json"
 TIMEOUT = 15
-SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "BTC-Ichimoku-Combined/2.0", "Accept": "application/json"})
 
-
-def log(message):
-    print(str(message), flush=True)
+session = requests.Session()
+session.headers.update({"User-Agent": "BTC-15m-Price-Action/1.0"})
 
 
 def get_json(url, params=None):
-    response = SESSION.get(url, params=params, timeout=TIMEOUT)
+    response = session.get(url, params=params, timeout=TIMEOUT)
     response.raise_for_status()
     return response.json()
 
 
-def midpoint(highs, lows, period, end=None):
-    end = len(highs) if end is None else end
-    start = end - period
-    if start < 0:
-        return None
-    return (max(highs[start:end]) + min(lows[start:end])) / 2.0
-
-
-def ichimoku(interval, label):
-    raw = get_json(f"{BASE}/api/v3/klines", {
-        "symbol": SYMBOL, "interval": interval, "limit": 120
-    })
-    if not isinstance(raw, list) or len(raw) < 80:
-        raise RuntimeError(f"کندل کافی برای ایچیموکو {label} نیست")
-    rows = raw[:-1]  # exclude the currently forming candle
-    highs = [float(r[2]) for r in rows]
-    lows = [float(r[3]) for r in rows]
-    closes = [float(r[4]) for r in rows]
-    tenkan = midpoint(highs, lows, 9)
-    kijun = midpoint(highs, lows, 26)
-    cloud_index = len(rows) - 1 - 26
-    tenkan_old = midpoint(highs[:cloud_index + 1], lows[:cloud_index + 1], 9)
-    kijun_old = midpoint(highs[:cloud_index + 1], lows[:cloud_index + 1], 26)
-    span_a = (tenkan_old + kijun_old) / 2.0
-    span_b = midpoint(highs[:cloud_index + 1], lows[:cloud_index + 1], 52)
-    top, bottom = max(span_a, span_b), min(span_a, span_b)
-    candle_close = closes[-1]
-    if candle_close > top and tenkan > kijun:
-        status, label_status = "BULL", "صعودی"
-    elif candle_close < bottom and tenkan < kijun:
-        status, label_status = "BEAR", "نزولی"
-    else:
-        status, label_status = "NEUTRAL", "خنثی"
-    return {
-        "interval": label, "status": status, "status_fa": label_status,
-        "price": candle_close, "tenkan": tenkan, "kijun": kijun,
-        "cloud_top": top, "cloud_bottom": bottom,
-        "recent_high": max(highs[-3:]), "recent_low": min(lows[-3:]),
-        "candle_time": int(rows[-1][0])
-    }
-
-
-def get_market():
-    ticker = get_json(f"{BASE}/api/v3/ticker/price", {"symbol": SYMBOL})
-    return float(ticker["price"])
-
-
-def analyze_ichimoku(live_price):
-    tf15 = ichimoku("15m", "۱۵ دقیقه")
-    # Price-action breakout: compare live price with the high/low of the
-    # last three CLOSED 15m candles. This is evaluated on every 5m run.
-    if live_price > tf15["recent_high"] and live_price > tf15["kijun"]:
-        signal = "LONG"
-        reason = f"شکست سقف سه کندل بسته‌شده ۱۵ دقیقه با تأیید قیمت بالای کیجون ({tf15['recent_high']:,.2f})"
-    elif live_price < tf15["recent_low"] and live_price < tf15["kijun"]:
-        signal = "SHORT"
-        reason = f"شکست کف سه کندل بسته‌شده ۱۵ دقیقه با تأیید قیمت زیر کیجون ({tf15['recent_low']:,.2f})"
-    elif (live_price > tf15["cloud_top"] and
-          tf15["tenkan"] > tf15["kijun"]):
-        signal = "LONG"
-        reason = "قیمت بالای ابر ۱۵ دقیقه است و تنکان بالای کیجون قرار دارد"
-    elif (live_price < tf15["cloud_bottom"] and
-          tf15["tenkan"] < tf15["kijun"]):
-        signal = "SHORT"
-        reason = "قیمت زیر ابر ۱۵ دقیقه است و تنکان زیر کیجون قرار دارد"
-    else:
-        signal = "WAIT"
-        reason = "هنوز شکست معتبر سقف یا کف سه کندل اخیر یا تأیید ایچیموکو دیده نشده"
-    return {
-        "candidate": signal, "reason": reason,
-        "candle_time": tf15["candle_time"],
-        "timeframes": [tf15]
-    }
-
-
-def default_state():
-    return {
-        "strategy_version": "ICHIMOKU_PRICE_ACTION_V3",
-        "last_candle": 0,
-        "paper_position": None
-    }
-
-
-def state_url():
-    return f"https://api.github.com/repos/{GITHUB_REPOSITORY}/contents/{STATE_PATH}"
-
-
-def gh_headers():
-    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
-        raise RuntimeError("دسترسی ذخیره وضعیت گیت‌هاب تنظیم نشده است")
-    return {
-        "Authorization": f"Bearer {GITHUB_TOKEN}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28"
-    }
-
-
-def load_state():
-    response = SESSION.get(
-        state_url(), headers=gh_headers(),
-        params={"ref": GITHUB_REF_NAME}, timeout=TIMEOUT
+def analyze_market():
+    # Use only 15-minute OHLC candles; exclude the still-forming candle.
+    candles = get_json(
+        f"{BASE}/api/v3/klines",
+        {"symbol": SYMBOL, "interval": "15m", "limit": 13}
     )
-    if response.status_code == 404:
-        return default_state()
-    response.raise_for_status()
-    payload = response.json()
-    state = json.loads(base64.b64decode(payload["content"]).decode("utf-8"))
-    if state.get("strategy_version") != "ICHIMOKU_PRICE_ACTION_V3":
-        state = default_state()
-    state["_sha"] = payload.get("sha")
-    return state
+    if not isinstance(candles, list) or len(candles) < 10:
+        raise RuntimeError("کندل ۱۵ دقیقه کافی دریافت نشد")
 
+    closed = candles[:-1]
+    recent = closed[-6:]
+    previous = closed[-12:-6] if len(closed) >= 12 else closed[:-6]
 
-def save_state(state):
-    clean = {k: v for k, v in state.items() if not k.startswith("_")}
-    content = base64.b64encode(
-        json.dumps(clean, ensure_ascii=False, indent=2).encode("utf-8")
-    ).decode("ascii")
-    payload = {
-        "message": "Persist BTC Ichimoku position state",
-        "content": content,
-        "branch": GITHUB_REF_NAME
-    }
-    if state.get("_sha"):
-        payload["sha"] = state["_sha"]
-    response = SESSION.put(
-        state_url(), headers=gh_headers(), json=payload, timeout=TIMEOUT
+    def values(rows, index):
+        return [float(row[index]) for row in rows]
+
+    recent_open = values(recent, 1)
+    recent_high = values(recent, 2)
+    recent_low = values(recent, 3)
+    recent_close = values(recent, 4)
+    previous_high = values(previous, 2)
+    previous_low = values(previous, 3)
+    previous_close = values(previous, 4)
+
+    live = float(get_json(
+        f"{BASE}/api/v3/ticker/price", {"symbol": SYMBOL}
+    )["price"])
+
+    # Pure price action: candle bodies, swing structure and live price.
+    bullish_bodies = sum(c > o for o, c in zip(recent_open, recent_close))
+    bearish_bodies = sum(c < o for o, c in zip(recent_open, recent_close))
+
+    higher_structure = (
+        max(recent_high[-3:]) > max(recent_high[:3])
+        and min(recent_low[-3:]) > min(recent_low[:3])
     )
-    if response.status_code not in (200, 201):
-        raise RuntimeError(
-            f"ذخیره وضعیت ناموفق: {response.status_code} {response.text[:200]}"
-        )
+    lower_structure = (
+        max(recent_high[-3:]) < max(recent_high[:3])
+        and min(recent_low[-3:]) < min(recent_low[:3])
+    )
+
+    recent_average = sum(recent_close) / len(recent_close)
+    previous_average = sum(previous_close) / len(previous_close)
+    score = 0
+
+    score += 2 if higher_structure else -2 if lower_structure else 0
+    score += 1 if bullish_bodies > bearish_bodies else -1 if bearish_bodies > bullish_bodies else 0
+    score += 1 if recent_average > previous_average else -1 if recent_average < previous_average else 0
+    score += 1 if live > recent_close[-1] else -1 if live < recent_close[-1] else 0
+
+    direction = "🟢 احتمال صعود" if score >= 0 else "🔴 احتمال نزول"
+    return live, direction
 
 
-def manage_position(state, analysis, price, new_candle):
-    signal = analysis["candidate"]
-    tf15 = analysis["timeframes"][0]
-    pos = state.get("paper_position")
-
-    # Existing simulated position: check the exit conditions on every 5m run.
-    if pos and pos.get("status") == "OPEN":
-        side = pos["side"]
-        if side == "LONG":
-            reasons = []
-            if price < tf15["kijun"]:
-                reasons.append("قیمت زنده زیر سطح مبنای خروج ۱۵ دقیقه")
-            if tf15["tenkan"] < tf15["kijun"]:
-                reasons.append("جهت روند ۱۵ دقیقه نزولی شده")
-        else:
-            reasons = []
-            if price > tf15["kijun"]:
-                reasons.append("قیمت زنده بالای سطح مبنای خروج ۱۵ دقیقه")
-            if tf15["tenkan"] > tf15["kijun"]:
-                reasons.append("جهت روند ۱۵ دقیقه صعودی شده")
-        if reasons:
-            pnl = ((price / pos["entry"]) - 1.0) * 100.0
-            if side == "SHORT":
-                pnl = -pnl
-            pos.update({
-                "status": "CLOSED", "exit": round(price, 2),
-                "pnl_pct": round(pnl, 3),
-                "exit_reason": "؛ ".join(reasons)
-            })
-            state["paper_position"] = None
-            return {
-                "kind": "CLOSE", "side": side, "entry": pos["entry"],
-                "exit": round(price, 2), "pnl_pct": round(pnl, 3),
-                "reason": pos["exit_reason"]
-            }
-        return {"kind": "HOLD", "side": side, "entry": pos["entry"]}
-
-    # Evaluate a fresh entry on every 5m run using live price and closed 15m levels.
-    if signal in ("LONG", "SHORT"):
-        state["paper_position"] = {
-            "status": "OPEN", "side": signal, "entry": round(price, 2),
-            "entry_time": analysis["candle_time"]
-        }
-        return {"kind": "OPEN", "side": signal, "entry": round(price, 2)}
-    return None
-
-
-def signal_label(signal):
-    return {
-        "LONG": "🟢 سیگنال خرید",
-        "SHORT": "🔴 سیگنال فروش",
-        "WAIT": "⚪ فعلاً ورود نکن"
-    }[signal]
-
-
-def make_report(price, analysis, position_event):
-    lines = [
-        "🐋 BTC | بررسی یکپارچه هر ۵ دقیقه",
-        f"💰 قیمت لحظه‌ای: {price:,.2f} دلار",
-        f"🎯 وضعیت: {signal_label(analysis['candidate'])}",
-        f"📌 دلیل: {analysis['reason']}"
-    ]
-    for tf in analysis["timeframes"]:
-        stamp = datetime.fromtimestamp(
-            tf["candle_time"] / 1000, tz=timezone.utc
-        ).strftime("%Y-%m-%d %H:%M UTC")
-        lines.append(
-            f"☁️ {tf['interval']}: {tf['status_fa']} | "
-            f"آخرین کندل بسته‌شده: {stamp}"
-        )
-    if position_event:
-        side_fa = "خرید" if position_event["side"] == "LONG" else "فروش"
-        if position_event["kind"] == "OPEN":
-            lines.append(
-                f"🟢 ورود فرضی {side_fa} ثبت شد: "
-                f"{position_event['entry']:,.2f} دلار"
-            )
-        elif position_event["kind"] == "CLOSE":
-            result = (
-                "سود" if position_event["pnl_pct"] > 0 else
-                "زیان" if position_event["pnl_pct"] < 0 else "سر‌به‌سر"
-            )
-            lines.append(
-                f"🔴 معامله فرضی را ببند | خروج: {position_event['exit']:,.2f} "
-                f"| نتیجه: {result} {position_event['pnl_pct']:+.2f}%"
-            )
-            lines.append(f"علت خروج: {position_event['reason']}")
-        else:
-            lines.append(
-                f"⏳ معامله فرضی {side_fa} باز است | "
-                f"ورود: {position_event['entry']:,.2f} دلار"
-            )
-    else:
-        lines.append("📍 معامله فرضی باز ثبت نشده است.")
-    lines.append("ℹ️ ورود و خروج این ربات شبیه‌سازی‌شده است؛ از معاملات واقعی صرافی خبر ندارد.")
-    return "\n".join(lines)
-
-
-def telegram_send(message):
+def send_telegram(message):
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("توکن یا شناسه تلگرام تنظیم نشده است")
-    response = SESSION.post(
+    response = session.post(
         f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-        json={"chat_id": CHAT_ID, "text": message, "disable_web_page_preview": True},
+        json={"chat_id": CHAT_ID, "text": message},
         timeout=20
     )
     response.raise_for_status()
-    data = response.json()
-    if not data.get("ok"):
-        raise RuntimeError(f"ارسال تلگرام ناموفق: {data.get('description')}")
-    log(f"Telegram send success: message_id={(data.get('result') or {}).get('message_id')}")
+    result = response.json()
+    if not result.get("ok"):
+        raise RuntimeError(f"ارسال تلگرام ناموفق: {result.get('description')}")
+    print(f"Telegram send success: message_id={result['result']['message_id']}", flush=True)
 
 
 def main():
-    log("Starting BTC 15m-only Ichimoku analyzer — every 5 minutes")
-    price = get_market()
-    analysis = analyze_ichimoku(price)
-    state = load_state()
-    new_candle = analysis["candle_time"] > int(state.get("last_candle", 0))
-    old_position = json.dumps(state.get("paper_position"), sort_keys=True)
-    event = manage_position(state, analysis, price, new_candle)
-    if new_candle:
-        state["last_candle"] = analysis["candle_time"]
-    new_position = json.dumps(state.get("paper_position"), sort_keys=True)
-    if new_candle or old_position != new_position:
-        save_state(state)
-    report = make_report(price, analysis, event)
-    log("\n" + report + "\n")
-    telegram_send(report)
+    price, direction = analyze_market()
+    message = (
+        "🐋 BTC | تحلیل رفتار قیمت | ۱۵ دقیقه\n"
+        f"💰 قیمت زنده: {price:,.2f} دلار\n"
+        f"🎯 جهت احتمالی حرکت: {direction}"
+    )
+    print(message, flush=True)
+    send_telegram(message)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception as exc:
-        log(f"FATAL: {exc}")
-        raise
+    main()
