@@ -57,7 +57,7 @@ def manage_position(signal):
     if state["status"] == "flat":
         if signal not in ("🟢 بخر", "🔴 بفروش"):
             save_state(state)
-            return signal
+            return None
         side = "LONG" if signal == "🟢 بخر" else "SHORT"
         stop = price - 1.5 * atr if side == "LONG" else price + 1.5 * atr
         state = {
@@ -111,7 +111,7 @@ def manage_position(signal):
         }
         save_state(closed)
         return (
-            "🚨 زمان بستن معامله\n"
+            "🚨 سیگنال خروج: 🔴 معامله را ببند\n"
             f"جهت: {'خرید (LONG)' if side == 'LONG' else 'فروش (SHORT)'}\n"
             f"ورود ثبت‌شده: {entry:.2f}\n"
             f"قیمت خروج پیشنهادی: {price:.2f} USDT\n"
