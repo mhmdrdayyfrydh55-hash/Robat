@@ -2,6 +2,7 @@ import os
 import json
 import time
 import base64
+from datetime import datetime, timezone
 import requests
 
 # BTC ICHIMOKU ONLY V1
@@ -288,7 +289,14 @@ def main():
     verdict = ("✅ الان وقت خرید است" if is_time else "⏳ الان وقت خرید نیست") if mode == "BUY" else ("✅ الان وقت فروش است" if is_time else "⏳ الان وقت فروش نیست")
     lines = [title, f"💰 قیمت لحظه‌ای: {price:,.2f} دلار", f"🎯 نتیجه: {verdict}", f"📌 دلیل: {analysis['reason']}"]
     for tf in analysis["timeframes"]:
-        lines.append(f"☁️ {tf['interval']}: {tf['status_fa']} | تنکان {tf['tenkan']:,.2f} | کیجون {tf['kijun']:,.2f}")
+        candle_utc = datetime.fromtimestamp(
+            tf["candle_time"] / 1000, tz=timezone.utc
+        ).strftime("%Y-%m-%d %H:%M UTC")
+        lines.append(
+            f"☁️ {tf['interval']}: {tf['status_fa']} | "
+            f"تنکان {tf['tenkan']:,.2f} | کیجون {tf['kijun']:,.2f}"
+        )
+        lines.append(f"🕒 آخرین کندل بسته‌شده: {candle_utc}")
     report = "\\n".join(lines)
     log("\\n" + report + "\\n")
     telegram_send(report)
