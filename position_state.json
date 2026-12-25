@@ -7,7 +7,7 @@
   "atr_at_entry": 116.6364285714283,
   "stop": 49553.86535714286,
   "trailing_active": false,
-  "last_update": "2026-12-25T06:28:12.775608+00:00",
+  "last_update": "2026-12-25T07:39:18.892450+00:00",
   "source": "Binance spot ticker proxy; signal from cross-exchange futures flow + Ichimoku",
-  "last_price": 49764.41
+  "last_price": 49595.13
 }
