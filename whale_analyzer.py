@@ -6,7 +6,7 @@ import math
 import requests
 from datetime import datetime, timezone
 
-# BTC TRAP DETECTOR V7.4
+# BTC TRAP DETECTOR V7.5
 # One timeframe only: CLOSED 15-minute Binance candles.
 # Detects liquidity sweeps, failed breakouts, rejection/absorption-like candles,
 # and confirms direction without instant LONG <-> SHORT flips.
@@ -716,7 +716,7 @@ def default_state():
         "strategy_version": "V7_15M",
         "last_intrabar_alert": "NONE",
         "last_prediction_candle": 0,
-        "prediction_history": [],
+        "prediction_history": [],\n        "paper_position": None,
         "prediction_stats": {
             "buy_sell_evaluated": 0, "correct": 0,
             "incorrect": 0, "wait_evaluated": 0
@@ -939,6 +939,74 @@ def confirm_signal(state, candidate, candle_time):
     return "WAIT", False
 
 
+def manage_paper_position(state, candles, analysis, final_signal, changed, enabled=True):
+    """Manage a hypothetical position using closed 15m candles only."""
+    if not enabled:
+        return None
+    last = candles[-1]
+    candle_time = int(last["time"])
+    pos = state.get("paper_position")
+    event = None
+    if pos and pos.get("status") == "OPEN" and candle_time > int(pos.get("last_checked_candle", pos.get("entry_candle", 0))):
+        side = pos.get("side")
+        stop, target = float(pos["stop"]), float(pos["target"])
+        stop_hit = last["low"] <= stop if side == "LONG" else last["high"] >= stop
+        target_hit = last["high"] >= target if side == "LONG" else last["low"] <= target
+        exit_reason, exit_price = None, None
+        if stop_hit:
+            exit_reason, exit_price = "حد ضرر فعال شد", stop
+        elif target_hit:
+            exit_reason, exit_price = "هدف سود ۲R رسید", target
+        elif changed and final_signal in ("LONG", "SHORT") and final_signal != side:
+            exit_reason, exit_price = "سیگنال مخالف در کندل بسته‌شده تأیید شد", float(last["close"])
+        pos["last_checked_candle"] = candle_time
+        if exit_reason:
+            pnl_pct = (exit_price / float(pos["entry"]) - 1.0) * 100.0
+            if side == "SHORT":
+                pnl_pct = -pnl_pct
+            pos.update({"status": "CLOSED", "exit": round(exit_price, 2), "exit_candle": candle_time,
+                        "exit_reason": exit_reason, "pnl_pct": round(pnl_pct, 3)})
+            event = {"kind": "CLOSE", "side": side, "entry": pos["entry"], "exit": round(exit_price, 2),
+                     "pnl_pct": round(pnl_pct, 3), "reason": exit_reason}
+        else:
+            close_price = float(last["close"])
+            adverse = (float(pos["entry"]) - close_price) if side == "LONG" else (close_price - float(pos["entry"]))
+            risk = abs(float(pos["entry"]) - stop)
+            warning = adverse >= 0.65 * risk or (analysis.get("raw_candidate") in ("LONG", "SHORT") and analysis.get("raw_candidate") != side)
+            event = {"kind": "WARNING" if warning else "HOLD", "side": side, "entry": pos["entry"],
+                     "stop": stop, "target": target}
+    if (not pos or pos.get("status") != "OPEN") and changed and final_signal in ("LONG", "SHORT"):
+        tr = []
+        for j in range(-14, 0):
+            c, p = candles[j], candles[j - 1]
+            tr.append(max(c["high"] - c["low"], abs(c["high"] - p["close"]), abs(c["low"] - p["close"])))
+        atr_value = sum(tr) / len(tr)
+        entry = float(last["close"])
+        risk = max(1.2 * atr_value, entry * 0.001)
+        stop = entry - risk if final_signal == "LONG" else entry + risk
+        target = entry + 2.0 * risk if final_signal == "LONG" else entry - 2.0 * risk
+        pos = {"status": "OPEN", "side": final_signal, "entry": round(entry, 2), "stop": round(stop, 2),
+               "target": round(target, 2), "risk": round(risk, 2), "entry_candle": candle_time,
+               "last_checked_candle": candle_time}
+        state["paper_position"] = pos
+        event = {"kind": "OPEN", "side": final_signal, "entry": pos["entry"], "stop": pos["stop"],
+                 "target": pos["target"]}
+    return event
+
+
+def position_report_line(event):
+    if not event:
+        return None
+    side_label = "خرید" if event["side"] == "LONG" else "فروش"
+    if event["kind"] == "OPEN":
+        return f"🟢 معامله فرضی {side_label}: ورود {event['entry']:,.2f} | حدضرر {event['stop']:,.2f} | هدف {event['target']:,.2f}"
+    if event["kind"] == "CLOSE":
+        result = "سود" if event["pnl_pct"] > 0 else "زیان" if event["pnl_pct"] < 0 else "سر‌به‌سر"
+        return f"🔴 معامله فرضی {side_label} بسته شد | {event['reason']} | {result}: {event['pnl_pct']:+.2f}%"
+    if event["kind"] == "WARNING":
+        return f"🟡 هشدار معامله {side_label} | ورود {event['entry']:,.2f} | حدضرر {event['stop']:,.2f} | هدف {event['target']:,.2f}"
+    return f"🟢 معامله {side_label} را نگه‌دار | ورود {event['entry']:,.2f} | حدضرر {event['stop']:,.2f} | هدف {event['target']:,.2f}"
+
 def signal_label(signal):
     if signal == "LONG":
         return "🟢 بخر"
@@ -947,7 +1015,7 @@ def signal_label(signal):
     return "⚪ صبر کن"
 
 
-def make_report(price, analysis, final_signal, changed, intrabar=None):
+def make_report(price, analysis, final_signal, changed, intrabar=None, position_event=None):
     """Compact Telegram report: only price, final decision and one useful reason."""
     lines = [
         "🐋 BTC | ۱۵ دقیقه",
@@ -978,7 +1046,7 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
             status = status[:87].rstrip() + "..."
         lines.append(f"⚠️ وضعیت: {status}")
 
-    if intrabar and intrabar.get("direction") in ("UP", "DOWN"):
+    position_line = position_report_line(position_event)\n    if position_line:\n        lines.append(position_line)\n\n    if intrabar and intrabar.get("direction") in ("UP", "DOWN"):
         direction = "بالا" if intrabar["direction"] == "UP" else "پایین"
         lines.append(
             f"⚡ فشار لحظه‌ای: {direction} "
@@ -1023,7 +1091,7 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting BTC TRAP DETECTOR V7.4 — 15m signals + 1m pressure alert")
+    log("Starting BTC TRAP DETECTOR V7.5 — 15m signals + paper exit manager")
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Secrets تلگرام ناقص است")
 
@@ -1070,7 +1138,7 @@ def main():
             "جهت جدید هنوز تأیید نشده؛ برای جلوگیری از تغییر عجولانه سیگنال صبر کن"
         ]
 
-    now = int(time.time())
+    position_event = manage_paper_position(state, candles, analysis, final_signal, changed, enabled=LIVE_SIGNALS_ENABLED and is_new_closed_candle)\n\n    now = int(time.time())
     due = now - int(state.get("last_sent_time", 0)) >= REPORT_INTERVAL_SECONDS
     alert_key = intrabar["direction"] + "_" + intrabar["severity"] if intrabar["direction"] != "NONE" else "NONE"
     alert_changed = alert_key != state.get("last_intrabar_alert", "NONE")
@@ -1081,7 +1149,7 @@ def main():
     # Never label a raw research candidate as the final actionable signal.
     # With the safety lock disabled, the final signal remains WAIT.
     report = make_report(price, analysis, final_signal,
-                         changed or previous != final_signal, intrabar)
+                         changed or previous != final_signal, intrabar, position_event)
     log("\n" + report + "\n")
 
     if should_send:
