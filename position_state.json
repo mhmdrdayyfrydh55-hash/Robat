@@ -1,13 +1,7 @@
 {
-  "status": "open",
-  "side": "LONG",
-  "entry": 49728.82,
-  "entry_time": "2026-12-25T05:38:32.452810+00:00",
-  "best_price": 50527.0,
-  "atr_at_entry": 116.6364285714283,
-  "stop": 50372.61142857143,
-  "trailing_active": true,
-  "last_update": "2026-12-25T10:30:06.443276+00:00",
-  "source": "Binance spot ticker proxy; signal from cross-exchange futures flow + Ichimoku",
-  "last_price": 50527.0
+  "status": "flat",
+  "last_entry_candle": "2026-12-25T05:38:32.452810+00:00",
+  "last_closed": "2026-12-25T11:08:44.136869+00:00",
+  "last_exit": 50223.83,
+  "last_side": "LONG"
 }
