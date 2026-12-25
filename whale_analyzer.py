@@ -948,8 +948,41 @@ def signal_label(signal):
 
 
 def make_report(price, analysis, final_signal, changed, intrabar=None):
-    # Telegram output is intentionally restricted to the three requested labels.
-    return signal_label(final_signal)
+    """Send an unambiguous decision plus the minimum context needed to interpret it."""
+    lines = [
+        "🐋 تحلیل بیت‌کوین | تایم‌فریم ۱۵ دقیقه",
+        f"💰 قیمت بررسی: {price:,.2f} دلار",
+        "",
+        f"🎯 سیگنال نهایی: {signal_label(final_signal)}",
+    ]
+
+    # The research candidate is not an executable signal while the safety lock is on.
+    raw_signal = analysis.get("raw_candidate", analysis.get("candidate", "WAIT"))
+    if not LIVE_SIGNALS_ENABLED:
+        lines.extend([
+            f"🔎 جهت خام تحلیل: {signal_label(raw_signal)} (صرفاً بررسی؛ ورود مجاز نیست)",
+            "🔒 قفل ایمنی معاملات فعال است؛ سیگنال خرید/فروش قابل اجرا صادر نمی‌شود.",
+        ])
+
+    reasons = analysis.get("reasons") or analysis.get("raw_reasons") or []
+    if reasons:
+        lines.append("")
+        lines.append("📌 دلیل:")
+        lines.extend(f"• {reason}" for reason in reasons[:3])
+
+    trap = analysis.get("trap")
+    if trap:
+        lines.append(f"🐋 وضعیت بازار: {trap}")
+
+    if intrabar and intrabar.get("direction") in ("UP", "DOWN"):
+        direction = "رو به بالا" if intrabar["direction"] == "UP" else "رو به پایین"
+        lines.append(f"⚠️ فشار لحظه‌ای {direction}: {intrabar.get('move_pct', 0.0):+.2f}%")
+
+    lines.extend([
+        "",
+        "ℹ️ این ربات به حساب صرافی وصل نیست؛ باز یا بسته‌بودن معامله شما را نمی‌بیند و سفارش ثبت/بسته نمی‌کند.",
+    ])
+    return "\\n".join(lines)
 
 
 def telegram_send(message):
@@ -1043,10 +1076,9 @@ def main():
     # are included in the next report instead of causing extra messages.
     should_send = manual or changed or due
 
-    # Show the raw research direction, while the separate live-entry safety
-    # lock remains disabled and no exchange orders are submitted.
-    display_signal = analysis.get("raw_candidate", "WAIT")
-    report = make_report(price, analysis, display_signal,
+    # Never label a raw research candidate as the final actionable signal.
+    # With the safety lock disabled, the final signal remains WAIT.
+    report = make_report(price, analysis, final_signal,
                          changed or previous != final_signal, intrabar)
     log("\n" + report + "\n")
 
