@@ -716,7 +716,8 @@ def default_state():
         "strategy_version": "V7_15M",
         "last_intrabar_alert": "NONE",
         "last_prediction_candle": 0,
-        "prediction_history": [],\n        "paper_position": None,
+        "prediction_history": [],
+        "paper_position": None,
         "prediction_stats": {
             "buy_sell_evaluated": 0, "correct": 0,
             "incorrect": 0, "wait_evaluated": 0
@@ -1002,7 +1003,7 @@ def position_report_line(event):
         return f"🟢 معامله فرضی {side_label}: ورود {event['entry']:,.2f} | حدضرر {event['stop']:,.2f} | هدف {event['target']:,.2f}"
     if event["kind"] == "CLOSE":
         result = "سود" if event["pnl_pct"] > 0 else "زیان" if event["pnl_pct"] < 0 else "سر‌به‌سر"
-        return f"🔴 معامله فرضی {side_label} بسته شد | {event['reason']} | {result}: {event['pnl_pct']:+.2f}%"
+        return f"🔴 سیگنال خروج: معامله {side_label} را ببند | {event['reason']} | نتیجه فرضی {result}: {event['pnl_pct']:+.2f}%"
     if event["kind"] == "WARNING":
         return f"🟡 هشدار معامله {side_label} | ورود {event['entry']:,.2f} | حدضرر {event['stop']:,.2f} | هدف {event['target']:,.2f}"
     return f"🟢 معامله {side_label} را نگه‌دار | ورود {event['entry']:,.2f} | حدضرر {event['stop']:,.2f} | هدف {event['target']:,.2f}"
@@ -1046,7 +1047,11 @@ def make_report(price, analysis, final_signal, changed, intrabar=None, position_
             status = status[:87].rstrip() + "..."
         lines.append(f"⚠️ وضعیت: {status}")
 
-    position_line = position_report_line(position_event)\n    if position_line:\n        lines.append(position_line)\n\n    if intrabar and intrabar.get("direction") in ("UP", "DOWN"):
+    position_line = position_report_line(position_event)
+    if position_line:
+        lines.append(position_line)
+
+    if intrabar and intrabar.get("direction") in ("UP", "DOWN"):
         direction = "بالا" if intrabar["direction"] == "UP" else "پایین"
         lines.append(
             f"⚡ فشار لحظه‌ای: {direction} "
@@ -1138,13 +1143,17 @@ def main():
             "جهت جدید هنوز تأیید نشده؛ برای جلوگیری از تغییر عجولانه سیگنال صبر کن"
         ]
 
-    position_event = manage_paper_position(state, candles, analysis, final_signal, changed, enabled=LIVE_SIGNALS_ENABLED and is_new_closed_candle)\n\n    now = int(time.time())
+    position_event = manage_paper_position(state, candles, analysis, final_signal, changed, enabled=LIVE_SIGNALS_ENABLED and is_new_closed_candle)
+
+    now = int(time.time())
     due = now - int(state.get("last_sent_time", 0)) >= REPORT_INTERVAL_SECONDS
     alert_key = intrabar["direction"] + "_" + intrabar["severity"] if intrabar["direction"] != "NONE" else "NONE"
     alert_changed = alert_key != state.get("last_intrabar_alert", "NONE")
     # Keep scheduled Telegram reports on the 15-minute cadence; pressure changes
     # are included in the next report instead of causing extra messages.
-    should_send = manual or changed or due or os.getenv("GITHUB_EVENT_NAME", "").lower() in ("push", "workflow_dispatch")
+    should_send = (manual or changed or due or
+                   (position_event is not None and position_event.get("kind") in ("OPEN", "WARNING", "CLOSE")) or
+                   os.getenv("GITHUB_EVENT_NAME", "").lower() in ("push", "workflow_dispatch"))
 
     # Never label a raw research candidate as the final actionable signal.
     # With the safety lock disabled, the final signal remains WAIT.
