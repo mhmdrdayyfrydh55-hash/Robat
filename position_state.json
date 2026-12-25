@@ -1,4 +1,12 @@
 {
-  "status": "flat",
-  "last_entry_candle": null
+  "status": "open",
+  "side": "LONG",
+  "entry": 49728.82,
+  "entry_time": "2026-12-25T05:38:32.452810+00:00",
+  "best_price": 49728.82,
+  "atr_at_entry": 116.6364285714283,
+  "stop": 49553.86535714286,
+  "trailing_active": false,
+  "last_update": "2026-12-25T05:38:32.452810+00:00",
+  "source": "Binance spot ticker proxy; signal from cross-exchange futures flow + Ichimoku"
 }
