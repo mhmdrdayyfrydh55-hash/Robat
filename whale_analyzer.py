@@ -1043,13 +1043,14 @@ def main():
     alert_changed = alert_key != state.get("last_intrabar_alert", "NONE")
     # Keep scheduled Telegram reports on the 15-minute cadence; pressure changes
     # are included in the next report instead of causing extra messages.
-    # Only an explicit Telegram button/command may send this legacy analysis.
-    # Scheduled runs remain silent to avoid conflicting with the primary futures-flow bot.
-    should_send = manual
+    # Send a scheduled monitoring report every 15 minutes.
+    # Telegram button polling is not a reliable trigger in GitHub Actions;
+    # scheduled delivery does not depend on a manual update being detected.
+    should_send = due
 
-    # Show the raw research direction, while the separate live-entry safety
-    # lock remains disabled and no exchange orders are submitted.
-    display_signal = analysis.get("raw_candidate", "WAIT")
+    # Report only the safety-gated final decision. Never label an unvalidated
+    # research candidate as an actionable LONG/SHORT signal.
+    display_signal = final_signal
     report = make_report(price, analysis, display_signal,
                          changed or previous != final_signal, intrabar)
     log("\n" + report + "\n")
