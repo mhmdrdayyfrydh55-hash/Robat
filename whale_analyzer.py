@@ -276,28 +276,22 @@ def telegram_send(message):
 
 
 def main():
-    log("Starting BTC ICHIMOKU ONLY V1 — 15m signal, 1h/4h confirmation")
-    candles, price = get_market()
+    mode = os.getenv("ICHIMOKU_MODE", "BUY").strip().upper()
+    if mode not in ("BUY", "SELL"):
+        raise RuntimeError("ICHIMOKU_MODE must be BUY or SELL")
+    log(f"Starting Ichimoku {mode} analyzer — refresh every 5 minutes")
+    _, price = get_market()
     analysis = analyze_ichimoku(price)
-    state = load_state()
-    manual = telegram_manual_request(state)
-    candle_time = analysis["candle_time"]
-    new_candle = candle_time > int(state.get("last_candle", 0))
-    previous_signal = state.get("last_sent_signal", "")
-    position_event = manage_ichimoku_position(state, analysis, price, new_candle)
-    if new_candle:
-        state["last_candle"] = candle_time
-    now = int(time.time())
-    due = now - int(state.get("last_sent_time", 0)) >= REPORT_INTERVAL_SECONDS
-    changed = analysis["candidate"] != previous_signal
-    should_send = manual or due or changed or (position_event and position_event["kind"] in ("OPEN", "CLOSE")) or os.getenv("GITHUB_EVENT_NAME", "").lower() in ("push", "workflow_dispatch")
-    report = make_report(price, analysis, position_event)
-    log("\n" + report + "\n")
-    if should_send:
-        telegram_send(report)
-        state["last_sent_signal"] = analysis["candidate"]
-        state["last_sent_time"] = now
-    save_state(state)
+    wanted = "LONG" if mode == "BUY" else "SHORT"
+    is_time = analysis["candidate"] == wanted
+    title = "🟢 بررسی فرصت خرید BTC" if mode == "BUY" else "🔴 بررسی فرصت فروش BTC"
+    verdict = ("✅ الان وقت خرید است" if is_time else "⏳ الان وقت خرید نیست") if mode == "BUY" else ("✅ الان وقت فروش است" if is_time else "⏳ الان وقت فروش نیست")
+    lines = [title, f"💰 قیمت لحظه‌ای: {price:,.2f} دلار", f"🎯 نتیجه: {verdict}", f"📌 دلیل: {analysis['reason']}"]
+    for tf in analysis["timeframes"]:
+        lines.append(f"☁️ {tf['interval']}: {tf['status_fa']} | تنکان {tf['tenkan']:,.2f} | کیجون {tf['kijun']:,.2f}")
+    report = "\\n".join(lines)
+    log("\\n" + report + "\\n")
+    telegram_send(report)
 
 
 if __name__ == "__main__":
