@@ -73,7 +73,8 @@ def analyze_market():
 
     score = 0
     score += 2 if higher_structure else -2 if lower_structure else 0
-    score += 1 if bullish_bodies >= 4 else -1 if bearish_bodies >= 4 else 0
+    # Require at least 5 of the last 6 completed candles to agree.
+    score += 1 if bullish_bodies >= 5 else -1 if bearish_bodies >= 5 else 0
     score += 1 if recent_average > previous_average else -1 if recent_average < previous_average else 0
 
     if score >= 3 and higher_structure and last_two_bullish:
