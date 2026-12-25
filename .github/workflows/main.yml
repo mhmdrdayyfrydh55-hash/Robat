@@ -3,6 +3,10 @@ name: BTC INTELLIGENCE V7 - 15m
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "whale_analyzer.py"
+      - ".github/workflows/main.yml"
   schedule:
     - cron: "*/5 * * * *"
 
