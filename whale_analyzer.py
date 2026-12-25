@@ -1041,7 +1041,7 @@ def main():
     alert_changed = alert_key != state.get("last_intrabar_alert", "NONE")
     # Keep scheduled Telegram reports on the 15-minute cadence; pressure changes
     # are included in the next report instead of causing extra messages.
-    # Legacy V7 sender is disabled to prevent conflicting Telegram signals.\n    should_send = False
+    # Only an explicit Telegram button/command may send this legacy analysis.\n    # Scheduled runs remain silent to avoid conflicting with the primary futures-flow bot.\n    should_send = manual
 
     # Show the raw research direction, while the separate live-entry safety
     # lock remains disabled and no exchange orders are submitted.
