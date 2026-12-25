@@ -195,20 +195,39 @@ def manage_ichimoku_position(state, analysis, price, new_candle):
     if not new_candle:
         return None
     signal = analysis["candidate"]
+    tf15, tf1h, tf4h = analysis["timeframes"]
     pos = state.get("paper_position")
     if pos and pos.get("status") == "OPEN":
         side = pos["side"]
-        opposite = (side == "LONG" and signal == "SHORT") or (side == "SHORT" and signal == "LONG")
-        # Close only on a confirmed opposite Ichimoku signal, not ATR/price stops.
-        if opposite:
+        # Ichimoku-only protective exit: close as soon as the 15m price loses
+        # Kijun, Tenkan/Kijun direction breaks, or higher-timeframe confirmation fails.
+        if side == "LONG":
+            exit_reasons = []
+            if price < tf15["kijun"]:
+                exit_reasons.append("قیمت زیر کیجون ۱۵ دقیقه")
+            if tf15["tenkan"] < tf15["kijun"]:
+                exit_reasons.append("تنکان زیر کیجون ۱۵ دقیقه")
+            if tf1h["status"] != "BULL" or tf4h["status"] != "BULL":
+                exit_reasons.append("تأیید صعودی ۱ یا ۴ ساعته از بین رفته")
+        else:
+            exit_reasons = []
+            if price > tf15["kijun"]:
+                exit_reasons.append("قیمت بالای کیجون ۱۵ دقیقه")
+            if tf15["tenkan"] > tf15["kijun"]:
+                exit_reasons.append("تنکان بالای کیجون ۱۵ دقیقه")
+            if tf1h["status"] != "BEAR" or tf4h["status"] != "BEAR":
+                exit_reasons.append("تأیید نزولی ۱ یا ۴ ساعته از بین رفته")
+        if exit_reasons:
             pnl = ((price / pos["entry"]) - 1.0) * 100.0
             if side == "SHORT":
                 pnl = -pnl
             pos.update({"status": "CLOSED", "exit": round(price, 2),
-                        "exit_time": analysis["candle_time"], "pnl_pct": round(pnl, 3)})
+                        "exit_time": analysis["candle_time"], "pnl_pct": round(pnl, 3),
+                        "exit_reason": "؛ ".join(exit_reasons)})
             state["paper_position"] = pos
             return {"kind": "CLOSE", "side": side, "entry": pos["entry"],
-                    "exit": round(price, 2), "pnl_pct": round(pnl, 3)}
+                    "exit": round(price, 2), "pnl_pct": round(pnl, 3),
+                    "reason": pos["exit_reason"]}
         return {"kind": "HOLD", "side": side, "entry": pos["entry"]}
     if signal in ("LONG", "SHORT"):
         pos = {"status": "OPEN", "side": signal, "entry": round(price, 2),
@@ -236,6 +255,7 @@ def make_report(price, analysis, position_event):
         elif position_event["kind"] == "CLOSE":
             result = "سود" if position_event["pnl_pct"] > 0 else "زیان" if position_event["pnl_pct"] < 0 else "سر‌به‌سر"
             lines.append(f"🔴 معامله را ببند | خروج {position_event['exit']:,.2f} | نتیجه فرضی {result}: {position_event['pnl_pct']:+.2f}%")
+            lines.append(f"📌 علت خروج: {position_event.get('reason', 'شرط خروج ایچیموکو')}")
         else:
             lines.append(f"معامله فرضی {side} را نگه‌دار | ورود {position_event['entry']:,.2f}")
     return "\n".join(lines)
