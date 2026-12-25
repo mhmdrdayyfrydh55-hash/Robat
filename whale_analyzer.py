@@ -948,42 +948,44 @@ def signal_label(signal):
 
 
 def make_report(price, analysis, final_signal, changed, intrabar=None):
-    """Send an unambiguous decision plus the minimum context needed to interpret it."""
+    """Compact Telegram report: only price, final decision and one useful reason."""
     lines = [
-        "🐋 تحلیل بیت‌کوین | تایم‌فریم ۱۵ دقیقه",
-        f"💰 قیمت بررسی: {price:,.2f} دلار",
-        "",
+        "🐋 BTC | ۱۵ دقیقه",
+        f"💰 قیمت: {price:,.2f} دلار",
         f"🎯 سیگنال نهایی: {signal_label(final_signal)}",
     ]
 
-    # The research candidate is not an executable signal while the safety lock is on.
-    raw_signal = analysis.get("raw_candidate", analysis.get("candidate", "WAIT"))
-    if not LIVE_SIGNALS_ENABLED:
-        lines.extend([
-            f"🔎 جهت خام تحلیل: {signal_label(raw_signal)} (صرفاً بررسی؛ ورود مجاز نیست)",
-            "🔒 قفل ایمنی معاملات فعال است؛ سیگنال خرید/فروش قابل اجرا صادر نمی‌شود.",
-        ])
-
     reasons = analysis.get("reasons") or analysis.get("raw_reasons") or []
-    if reasons:
-        lines.append("")
-        lines.append("📌 دلیل:")
-        lines.extend(f"• {reason}" for reason in reasons[:3])
+    if not LIVE_SIGNALS_ENABLED:
+        reason = "قفل ورود فعال است؛ فقط پایش بازار"
+    elif reasons:
+        reason = str(reasons[0]).strip()
+    elif final_signal == "LONG":
+        reason = "شرایط ورود خرید تأیید شده"
+    elif final_signal == "SHORT":
+        reason = "شرایط ورود فروش تأیید شده"
+    else:
+        reason = "شرایط ورود کامل نیست"
+
+    if len(reason) > 150:
+        reason = reason[:147].rstrip() + "..."
+    lines.append(f"📌 دلیل: {reason}")
 
     trap = analysis.get("trap")
     if trap:
-        lines.append(f"🐋 وضعیت بازار: {trap}")
+        status = str(trap).strip()
+        if len(status) > 90:
+            status = status[:87].rstrip() + "..."
+        lines.append(f"⚠️ وضعیت: {status}")
 
     if intrabar and intrabar.get("direction") in ("UP", "DOWN"):
-        direction = "رو به بالا" if intrabar["direction"] == "UP" else "رو به پایین"
-        lines.append(f"⚠️ فشار لحظه‌ای {direction}: {intrabar.get('move_pct', 0.0):+.2f}%")
+        direction = "بالا" if intrabar["direction"] == "UP" else "پایین"
+        lines.append(
+            f"⚡ فشار لحظه‌ای: {direction} "
+            f"{intrabar.get('move_pct', 0.0):+.2f}%"
+        )
 
-    lines.extend([
-        "",
-        "ℹ️ این ربات به حساب صرافی وصل نیست؛ باز یا بسته‌بودن معامله شما را نمی‌بیند و سفارش ثبت/بسته نمی‌کند.",
-    ])
     return "\n".join(lines)
-
 
 def telegram_send(message):
     if not BOT_TOKEN or not CHAT_ID:
