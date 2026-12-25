@@ -3,13 +3,13 @@
   "previous_direction": "LONG",
   "pending_signal": "WAIT",
   "pending_count": 0,
-  "last_candle": 1798194600000,
+  "last_candle": 1798195500000,
   "last_sent_signal": "WAIT",
-  "last_sent_time": 1798196260,
+  "last_sent_time": 1798196625,
   "telegram_update_offset": 647206530,
   "strategy_version": "V7_15M",
-  "last_intrabar_alert": "NONE",
-  "last_prediction_candle": 1798194600000,
+  "last_intrabar_alert": "DOWN_EARLY",
+  "last_prediction_candle": 1798195500000,
   "prediction_history": [
     {
       "candle_time": 1798155000000,
@@ -176,7 +176,10 @@
       "target_time": 1798195500000,
       "entry_price": 50374.99,
       "signal": "WAIT",
-      "evaluated": false
+      "evaluated": true,
+      "target_price": 50419.23,
+      "change_pct": 0.08782,
+      "correct": null
     },
     {
       "candle_time": 1798192800000,
@@ -198,12 +201,20 @@
       "entry_price": 50540.95,
       "signal": "WAIT",
       "evaluated": false
+    },
+    {
+      "candle_time": 1798195500000,
+      "target_time": 1798199100000,
+      "entry_price": 50419.23,
+      "signal": "WAIT",
+      "evaluated": false
     }
   ],
   "prediction_stats": {
     "buy_sell_evaluated": 7,
     "correct": 5,
     "incorrect": 2,
-    "wait_evaluated": 9
-  }
+    "wait_evaluated": 10
+  },
+  "paper_position": null
 }
