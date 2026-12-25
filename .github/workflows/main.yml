@@ -1,5 +1,4 @@
-# Sole Telegram analysis workflow: Ichimoku only.
-name: BTC ICHIMOKU ONLY
+name: BTC ICHIMOKU BUY AND SELL
 
 on:
   workflow_dispatch:
@@ -11,37 +10,33 @@ on:
     - cron: "*/5 * * * *"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: btc-ichimoku-only
+  group: btc-ichimoku-buy-sell
   cancel-in-progress: false
 
 jobs:
   analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [BUY, SELL]
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      GITHUB_TOKEN: ${{ github.token }}
-      GITHUB_REPOSITORY: ${{ github.repository }}
-      GITHUB_REF_NAME: ${{ github.ref_name }}
+      ICHIMOKU_MODE: ${{ matrix.mode }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install requests==2.32.5
-
-      - name: Run BTC analyzer
+        run: pip install requests==2.32.5
+      - name: Run dedicated Ichimoku ${{ matrix.mode }} analyzer
         run: python whale_analyzer.py
