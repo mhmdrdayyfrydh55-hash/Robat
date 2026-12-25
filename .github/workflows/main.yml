@@ -1,4 +1,4 @@
-name: BTC ICHIMOKU COMBINED
+name: BTC 15M LIVE PRICE ANALYSIS
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
       - "whale_analyzer.py"
       - ".github/workflows/main.yml"
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "0,16,32,48 * * * *"
 
 permissions:
   contents: write
@@ -36,5 +36,5 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: pip install requests==2.32.5
-      - name: Run combined Ichimoku analyzer
+      - name: Run 15m live price analysis
         run: python whale_analyzer.py
