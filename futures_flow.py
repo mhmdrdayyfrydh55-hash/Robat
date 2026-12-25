@@ -382,15 +382,8 @@ def signal_from_flow(result):
 
 
 def build_report(result):
-    flow_vote = flow_signal_from_result(result)
-    ichi_vote = ichimoku_signal(result.get("ichimoku"))
-    final_vote = ichimoku_allows(flow_vote, result.get("ichimoku"))
-    return (
-        "🌐 جریان خرید/فروش فیوچرز: " + flow_vote + "\n"
-        "☁️ ایچیموکو (۵دقیقه، ۱۵دقیقه، ۱ساعت، ۴ساعت): " + ichi_vote + "\n"
-        "━━━━━━━━━━━━━━\n"
-        "🎯 سیگنال نهایی: " + final_vote
-    )
+    # Telegram shows only the actionable final decision, not component votes.
+    return "🎯 سیگنال نهایی: " + signal_from_flow(result)
 
 
 def save_detailed_log(result):
