@@ -1035,13 +1035,6 @@ def make_report(price, analysis, final_signal, changed, intrabar=None, position_
         reason = reason[:147].rstrip() + "..."
     lines.append(f"📌 دلیل: {reason}")
 
-    trap = analysis.get("trap")
-    if trap:
-        status = str(trap).strip()
-        if len(status) > 90:
-            status = status[:87].rstrip() + "..."
-        lines.append(f"⚠️ وضعیت: {status}")
-
     position_line = position_report_line(position_event)
     if position_line:
         lines.append(position_line)
