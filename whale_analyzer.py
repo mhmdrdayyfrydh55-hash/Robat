@@ -24,9 +24,9 @@ STATE_PATH = "signal_state.json"
 REPORT_INTERVAL_SECONDS = 900
 TIMEOUT = 15
 LOG_CONFIRMATION = True
-# Fail closed: live entry decisions stay disabled until a profitable, realistic
-# out-of-sample validation has been demonstrated and explicitly enabled.
-LIVE_SIGNALS_ENABLED = os.getenv("LIVE_SIGNALS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+# User explicitly requested live directional signals for manual testing.
+# This enables BUY/SELL output only; it does not place or close exchange orders.
+LIVE_SIGNALS_ENABLED = True
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "BTC-Trap-Detector-V7.4/1.0", "Accept": "application/json"})
@@ -982,7 +982,7 @@ def make_report(price, analysis, final_signal, changed, intrabar=None):
         "",
         "ℹ️ این ربات به حساب صرافی وصل نیست؛ باز یا بسته‌بودن معامله شما را نمی‌بیند و سفارش ثبت/بسته نمی‌کند.",
     ])
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def telegram_send(message):
