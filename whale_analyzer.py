@@ -19,8 +19,7 @@ def get_json(url, params=None):
 
 
 def analyze_market():
-    # Analyze only CLOSED 15-minute candles. Never use the live, forming candle
-    # to decide direction, so a one-minute price wiggle cannot reverse the signal.
+    # Use completed 15-minute candles only for the main decision.
     candles = get_json(
         f"{BASE}/api/v3/klines",
         {"symbol": SYMBOL, "interval": "15m", "limit": 13}
@@ -35,56 +34,74 @@ def analyze_market():
     def values(rows, index):
         return [float(row[index]) for row in rows]
 
-    recent_open = values(recent, 1)
-    recent_high = values(recent, 2)
-    recent_low = values(recent, 3)
-    recent_close = values(recent, 4)
-    previous_high = values(previous, 2)
-    previous_low = values(previous, 3)
-    previous_close = values(previous, 4)
+    opens = values(recent, 1)
+    highs = values(recent, 2)
+    lows = values(recent, 3)
+    closes = values(recent, 4)
+    previous_closes = values(previous, 4)
 
     live = float(get_json(
         f"{BASE}/api/v3/ticker/price", {"symbol": SYMBOL}
     )["price"])
 
-    bullish_bodies = sum(c > o for o, c in zip(recent_open, recent_close))
-    bearish_bodies = sum(c < o for o, c in zip(recent_open, recent_close))
+    bullish_count = sum(c > o for o, c in zip(opens, closes))
+    bearish_count = sum(c < o for o, c in zip(opens, closes))
 
     higher_structure = (
-        max(recent_high[-3:]) > max(recent_high[:3])
-        and min(recent_low[-3:]) > min(recent_low[:3])
+        max(highs[-3:]) > max(highs[:3])
+        and min(lows[-3:]) > min(lows[:3])
     )
     lower_structure = (
-        max(recent_high[-3:]) < max(recent_high[:3])
-        and min(recent_low[-3:]) < min(recent_low[:3])
+        max(highs[-3:]) < max(highs[:3])
+        and min(lows[-3:]) < min(lows[:3])
     )
 
-    recent_average = sum(recent_close) / len(recent_close)
-    previous_average = sum(previous_close) / len(previous_close)
+    recent_average = sum(closes) / len(closes)
+    previous_average = sum(previous_closes) / len(previous_closes)
 
-    # A direction requires a strong overall score AND two consecutive
-    # completed candles in that direction AND matching market structure.
-    last_two_bullish = all(
-        c > o for o, c in zip(recent_open[-2:], recent_close[-2:])
+    last_two_up = all(c > o for o, c in zip(opens[-2:], closes[-2:]))
+    last_two_down = all(c < o for o, c in zip(opens[-2:], closes[-2:]))
+
+    # Normal trend confirmation: 4 of 6 candles, structure, and two
+    # consecutive closes in the same direction.
+    normal_up = (
+        bullish_count >= 4 and higher_structure and last_two_up
+        and recent_average > previous_average
     )
-    last_two_bearish = all(
-        c < o for o, c in zip(recent_open[-2:], recent_close[-2:])
+    normal_down = (
+        bearish_count >= 4 and lower_structure and last_two_down
+        and recent_average < previous_average
     )
 
-    score = 0
-    score += 2 if higher_structure else -2 if lower_structure else 0
-    # Require at least 5 of the last 6 completed candles to agree.
-    score += 1 if bullish_bodies >= 5 else -1 if bearish_bodies >= 5 else 0
-    score += 1 if recent_average > previous_average else -1 if recent_average < previous_average else 0
+    # Fast-move override: a completed candle must break the prior five-candle
+    # extreme and have a body at least as large as the average prior candle
+    # range. This catches a genuine impulse without reacting to tiny live ticks.
+    prior_ranges = [
+        float(row[2]) - float(row[3]) for row in closed[-6:-1]
+    ]
+    average_prior_range = sum(prior_ranges) / len(prior_ranges)
+    last_body = abs(closes[-1] - opens[-1])
+    strong_body = last_body >= average_prior_range
+    breakout_up = (
+        closes[-1] > max(highs[:-1])
+        and closes[-1] > opens[-1]
+        and strong_body
+    )
+    breakout_down = (
+        closes[-1] < min(lows[:-1])
+        and closes[-1] < opens[-1]
+        and strong_body
+    )
 
-    if score >= 3 and higher_structure and last_two_bullish:
+    if normal_up or breakout_up:
         direction = "🟢 احتمال صعود"
-    elif score <= -3 and lower_structure and last_two_bearish:
+    elif normal_down or breakout_down:
         direction = "🔴 احتمال نزول"
     else:
         direction = "⚪ صبر کن؛ جهت هنوز تأیید نشده"
 
     return live, direction
+
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_ID:
