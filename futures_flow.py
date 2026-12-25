@@ -269,38 +269,38 @@ def fmt_usd(value):
     return f"{dollar}{value:.0f}"
 
 
-def build_report(result):
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    lines = ["🌐 جریان خرید/فروش فیوچرز BTC در صرافی‌ها",
-             f"🕒 زمان بررسی: {now}",
-             "📌 فقط قراردادهای دائمی خطی؛ هیچ داده اسپاتی استفاده نشده است.", ""]
-    if not result["ok"]:
-        lines += ["⚪ نتیجه قطعی صادر نشد", result["reason"]]
-        active = [v["name"] for v in result.get("venues", [])]
-        lines.append("صرافی‌های پاسخ‌داده: " + (", ".join(active) if active else "هیچ‌کدام"))
-    else:
-        start = datetime.fromtimestamp(result["start"] / 1000, timezone.utc).strftime("%H:%M:%S")
-        end = datetime.fromtimestamp(result["end"] / 1000, timezone.utc).strftime("%H:%M:%S")
-        lines += [f"⏱ بازه مشترک واقعی: {start} تا {end} UTC ({result['common_seconds']:.0f} ثانیه)",
-                  f"🟢 خرید تهاجمی: {result['buy_pct']:.2f}% | {fmt_usd(result['buy'])}",
-                  f"🔴 فروش تهاجمی: {result['sell_pct']:.2f}% | {fmt_usd(result['sell'])}",
-                  f"⚖️ دلتا: {result['delta_pct']:+.2f}%",
-                  f"📊 تشخیص فشار: {result['direction']}",
-                  f"🧭 تأیید صرافی‌ها: خرید {result['buy_votes']}/{result['venue_count']} | فروش {result['sell_votes']}/{result['venue_count']}",
-                  "معیار فشار سنگین: سهم یک طرف حداقل 60% تا 40% و تأیید دست‌کم 2/3 صرافی‌ها.",
-                  "", "تفکیک صرافی‌ها:"]
-        for venue in result["per_venue"]:
-            gross = venue["buy"] + venue["sell"]
-            share = 100 * venue["buy"] / gross if gross else 50.0
-            lines.append(f"• {venue['name']}: خرید {share:.1f}% | {venue['trades']} معامله")
-        lines += ["", "⚠️ این آمار سمت آغازگر معاملات را نشان می‌دهد؛ به‌تنهایی جهت قیمت یا ورود پول خالص را ثابت نمی‌کند."]
-        if result.get("skipped"):
-            lines.append("از محاسبه کنار گذاشته شد (پوشش زمانی ناکافی): " + ", ".join(result["skipped"]))
-    if result.get("errors"):
-        lines += ["", "صرافی‌های ناموفق/قطع‌شده:"]
-        lines.extend("• " + error for error in result["errors"][:4])
-    return "\n".join(lines)
+def signal_from_flow(result):
+    # Require the existing cross-exchange consensus thresholds.
+    if not result.get("ok"):
+        return "⚪ صبر کن"
+    direction = result.get("direction", "")
+    if direction in ("🟢 خرید سنگین", "🟢 برتری محسوس خریداران"):
+        return "🟢 بخر"
+    if direction in ("🔴 فروش سنگین", "🔴 برتری محسوس فروشندگان"):
+        return "🔴 بفروش"
+    return "⚪ صبر کن"
 
+
+def build_report(result):
+    # Telegram message must contain exactly one of the three requested choices.
+    return signal_from_flow(result)
+
+
+def save_detailed_log(result):
+    # GitHub Actions uploads this JSON as a run artifact; details stay out of Telegram.
+    import json
+    from pathlib import Path
+    record = {
+        "checked_at_utc": datetime.now(timezone.utc).isoformat(),
+        "result": result,
+        "telegram_signal": signal_from_flow(result),
+    }
+    Path("futures_flow_log.json").write_text(
+        json.dumps(record, ensure_ascii=False, indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
+    print("DETAILED_FUTURES_FLOW_LOG=" + json.dumps(record, ensure_ascii=False, default=str),
+          flush=True)
 
 def send_telegram(message):
     if not TOKEN or not CHAT_ID:
@@ -316,8 +316,9 @@ def send_telegram(message):
 
 def main():
     result = collect()
+    save_detailed_log(result)
     report = build_report(result)
-    print(report, flush=True)
+    print("Telegram signal: " + report, flush=True)
     send_telegram(report)
     print("Cross-exchange futures flow report sent.", flush=True)
 
