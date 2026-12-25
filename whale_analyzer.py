@@ -1074,7 +1074,7 @@ def main():
     alert_changed = alert_key != state.get("last_intrabar_alert", "NONE")
     # Keep scheduled Telegram reports on the 15-minute cadence; pressure changes
     # are included in the next report instead of causing extra messages.
-    should_send = manual or changed or due
+    should_send = manual or changed or due or os.getenv("GITHUB_EVENT_NAME", "").lower() in ("push", "workflow_dispatch")
 
     # Never label a raw research candidate as the final actionable signal.
     # With the safety lock disabled, the final signal remains WAIT.
